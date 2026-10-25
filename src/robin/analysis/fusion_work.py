@@ -568,53 +568,8 @@ def _append_combined_gene_intersections(
 
 def _check_read_alignments_overlap_columnar(data: Dict[str, List[Any]]) -> bool:
     """Columnar version of overlap checks to avoid row dicts."""
-    reference_ids = data.get("reference_id", [])
-    if len(reference_ids) < 2:
-        return False
-
-    reference_starts = data["reference_start"]
-    reference_ends = data["reference_end"]
-    gene_names = data["col4"]
-
-    genomic_alignments: Dict[str, List[str]] = {}
-    for i in range(len(reference_ids)):
-        genomic_key = (
-            f"{reference_ids[i]}:{reference_starts[i]}-{reference_ends[i]}"
-        )
-        genomic_alignments.setdefault(genomic_key, []).append(gene_names[i])
-
-    for genes in genomic_alignments.values():
-        if len(genes) > 1 and len(set(genes)) > 1:
-            return True
-
-    if get_fusion_rule("coordinate_similarity_filter"):
-        max_diff = get_fusion_threshold("coordinate_similarity")
-        alignments_by_chrom: Dict[str, List[int]] = defaultdict(list)
-        for i, chrom in enumerate(reference_ids):
-            alignments_by_chrom[chrom].append(i)
-
-        for chrom, chrom_indices in alignments_by_chrom.items():
-            if len(chrom_indices) < 2:
-                continue
-            for i in range(len(chrom_indices)):
-                for j in range(i + 1, len(chrom_indices)):
-                    idx1 = chrom_indices[i]
-                    idx2 = chrom_indices[j]
-                    if are_coordinates_similar(
-                        reference_starts[idx1],
-                        reference_ends[idx1],
-                        reference_starts[idx2],
-                        reference_ends[idx2],
-                        max_diff,
-                    ):
-                        logger.debug(
-                            "Filtering similar alignments: "
-                            f"{reference_ids[idx1]}:{reference_starts[idx1]}-{reference_ends[idx1]} vs "
-                            f"{reference_ids[idx2]}:{reference_starts[idx2]}-{reference_ends[idx2]}"
-                        )
-                        return True
-
-    return False
+    rows = [dict(zip(data, values)) for values in zip(*data.values())]
+    return _check_read_alignments_overlap(rows)
 
 
 # =============================================================================
@@ -980,7 +935,8 @@ def _check_read_alignments_overlap(read_rows: List[Dict]) -> bool:
     """
     Check for false positives in read alignments:
     - Same genomic alignment annotated with multiple genes (overlapping gene regions)
-    - Very similar (but not identical) alignments that are likely mapping artifacts
+    - Very similar alignments assigned to different genes
+    Same-gene copies are retained once by _canonicalize_gene_alignment_rows.
     
     Args:
         read_rows: List of alignment dictionaries for the same read
@@ -1031,6 +987,8 @@ def _check_read_alignments_overlap(read_rows: List[Dict]) -> bool:
                     _, row1 = chrom_alignments[i]
                     _, row2 = chrom_alignments[j]
                     
+                    if row1['col4'] == row2['col4']:
+                        continue  # Redundant same-gene alignments are collapsed separately.
                     if are_coordinates_similar(
                         row1['reference_start'], row1['reference_end'],
                         row2['reference_start'], row2['reference_end'],
@@ -1046,7 +1004,11 @@ def _check_read_alignments_overlap(read_rows: List[Dict]) -> bool:
 def _canonicalize_gene_alignment_rows(
     rows: List[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
-    """Collapse BAM and SA-tag representations of the same gene alignment."""
+    """Collapse exact copies and near-identical same-gene alignments, across strands.
+
+    Prefer BAM records, then primary status, MAPQ and span. Compare against retained
+    representatives only so chains of nearby alignments cannot merge distant ends.
+    """
     unique: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
     for row in rows:
         key = (
@@ -1064,8 +1026,32 @@ def _canonicalize_gene_alignment_rows(
         ):
             unique[key] = row
 
+    candidates = list(unique.values())
+    # Preserve rejection of competing gene annotations before collapsing copies.
+    if get_fusion_rule("coordinate_similarity_filter") and not _check_read_alignments_overlap(candidates):
+        max_diff = get_fusion_threshold("coordinate_similarity")
+        candidates.sort(key=lambda row: (
+            bool(row.get("_from_sa_tag", False)),
+            bool(row.get("is_supplementary", False)),
+            -row.get("mapping_quality", 0),
+            -row.get("mapping_span", 0),
+            row["reference_id"], row["reference_start"], row["reference_end"], row["strand"],
+        ))
+        retained = defaultdict(list)
+        representatives = []
+        for row in candidates:
+            key = (row["read_id"], row["col4"], row["reference_id"])
+            if any(are_coordinates_similar(
+                row["reference_start"], row["reference_end"],
+                other["reference_start"], other["reference_end"], max_diff,
+            ) for other in retained[key]):
+                continue
+            retained[key].append(row)
+            representatives.append(row)
+        candidates = representatives
+
     result = []
-    for row in unique.values():
+    for row in candidates:
         row.pop("_from_sa_tag", None)
         result.append(row)
     return result
@@ -1330,8 +1316,10 @@ def _process_reads_for_fusions(
     filtered_data = _create_fusion_columnar()
     for read_id, alignments in read_alignments.items():
         if not _check_read_alignments_overlap_columnar(alignments):
-            for column in _FUSION_COLUMNS:
-                filtered_data[column].extend(alignments[column])
+            rows = [dict(zip(alignments, values)) for values in zip(*alignments.values())]
+            for row in _canonicalize_gene_alignment_rows(rows):
+                for column in _FUSION_COLUMNS:
+                    filtered_data[column].append(row[column])
 
     if not filtered_data["reference_id"]:
         return None
@@ -2989,259 +2977,11 @@ def _generate_output_files(
         output_csv_name: str,
         output_pickle_name: str,
     ) -> None:
-        _rebuild_filtered_fusion_candidates(
-            candidate_type,
-            output_csv_name,
-            output_pickle_name,
-            work_dir,
-            sample_id,
+        from robin.analysis.fusion_incremental import update_gene_pair_calls
+
+        update_gene_pair_calls(
+            candidate_type, output_csv_name, output_pickle_name, work_dir, sample_id
         )
-        return
-
-        state_path = os.path.join(work_dir, sample_id, f"{candidate_type}_filter_state.pkl")
-        processed_read_ids: Set[str] = set()
-        read_to_genes: Dict[str, Set[str]] = {}
-        tag_counts: Dict[str, int] = defaultdict(int)
-        tag_to_read_ids: Dict[str, Set[str]] = {}
-        valid_tags: Set[str] = set()
-        written_read_ids: Set[str] = set()
-        state_loaded = False
-        if os.path.exists(state_path):
-            try:
-                with open(state_path, "rb") as f:
-                    state = pickle.load(f)
-                processed_read_ids = set(state.get("processed_read_ids", []))
-                written_read_ids = set(state.get("written_read_ids", []))
-                read_to_genes = {
-                    rid: set(genes)
-                    for rid, genes in state.get("read_to_genes", {}).items()
-                }
-                tag_counts = defaultdict(int, state.get("tag_counts", {}))
-                tag_to_read_ids = {
-                    tag: set(rids)
-                    for tag, rids in state.get("tag_to_read_ids", {}).items()
-                }
-                valid_tags = set(state.get("valid_tags", []))
-                state_loaded = True
-            except Exception as e:
-                logger.warning(
-                    "Could not load %s state from %s: %s. Rebuilding from scratch.",
-                    candidate_type,
-                    state_path,
-                    e,
-                )
-                processed_read_ids = set()
-                written_read_ids = set()
-                read_to_genes = {}
-                tag_counts = defaultdict(int)
-                tag_to_read_ids = {}
-                valid_tags = set()
-                state_loaded = False
-
-        dataset_dir = _get_parquet_dataset_dir(work_dir, sample_id, candidate_type)
-        dataset_files = glob.glob(os.path.join(dataset_dir, "*.parquet"))
-        legacy_path = _get_parquet_paths(work_dir, sample_id).get(candidate_type)
-        has_parquet = bool(dataset_files) or (legacy_path and os.path.exists(legacy_path))
-
-        # Fallback to in-memory fusion_metadata when Parquet isn't available
-        if not has_parquet and getattr(fusion_metadata, "fusion_data", None):
-            candidate_data = fusion_metadata.fusion_data.get(candidate_type)
-            if candidate_data is not None:
-                if isinstance(candidate_data, pd.DataFrame):
-                    candidate_df = candidate_data
-                elif isinstance(candidate_data, list):
-                    candidate_df = pd.DataFrame(candidate_data)
-                else:
-                    candidate_df = None
-
-                if candidate_df is not None and not candidate_df.empty:
-                    gene_counts = candidate_df.groupby("read_id", observed=True)["col4"].nunique()
-                    fusion_read_ids = gene_counts[gene_counts > 1].index
-                    if len(fusion_read_ids) == 0:
-                        return
-
-                    result = candidate_df[candidate_df["read_id"].isin(fusion_read_ids)].copy()
-                    lookup = result.groupby("read_id", observed=True)["col4"].agg(
-                        lambda x: ",".join(sorted(set(x)))
-                    )
-                    result["tag"] = result["read_id"].map(lookup)
-
-                    min_support = get_fusion_threshold("read_support")
-                    gene_pair_read_counts = result.groupby("tag", observed=True)["read_id"].nunique()
-                    valid_gene_pairs = gene_pair_read_counts[gene_pair_read_counts >= min_support].index
-                    result = result[result["tag"].isin(valid_gene_pairs)]
-
-                    if result.empty:
-                        return
-
-                    output_csv_path = os.path.join(work_dir, sample_id, output_csv_name)
-                    result.to_csv(output_csv_path, index=False)
-                    preprocess_fusion_data_standalone(
-                        result,
-                        os.path.join(work_dir, sample_id, output_pickle_name),
-                    )
-            return
-        previous_valid_tags = set(valid_tags)
-        # First pass: update read_id -> gene set for new reads only
-        for batch in _iter_fusion_candidates_parquet_batches(
-            candidate_type, work_dir, sample_id, columns=["read_id", "col4"]
-        ):
-            if batch.empty:
-                continue
-            grouped = batch.groupby("read_id", observed=True)["col4"].unique()
-            for read_id, genes in grouped.items():
-                if pd.isna(read_id):
-                    continue
-                if state_loaded and read_id in processed_read_ids:
-                    continue
-                old_genes = read_to_genes.get(read_id, set())
-                old_tag = ",".join(sorted(old_genes)) if len(old_genes) > 1 else None
-                gene_set = set(old_genes)
-                for gene in genes:
-                    if pd.isna(gene):
-                        continue
-                    gene_set.add(str(gene))
-                read_to_genes[read_id] = gene_set
-                new_tag = ",".join(sorted(gene_set)) if len(gene_set) > 1 else None
-                if old_tag and old_tag != new_tag:
-                    tag_counts[old_tag] = max(0, tag_counts.get(old_tag, 0) - 1)
-                    if old_tag in tag_to_read_ids:
-                        tag_to_read_ids[old_tag].discard(read_id)
-                if new_tag:
-                    tag_counts[new_tag] = tag_counts.get(new_tag, 0) + 1
-                    tag_to_read_ids.setdefault(new_tag, set()).add(read_id)
-                processed_read_ids.add(read_id)
-
-        if not read_to_genes:
-            return
-        min_support = get_fusion_threshold("read_support")
-        valid_tags = {tag for tag, count in tag_counts.items() if count >= min_support}
-        newly_valid_tags = valid_tags - previous_valid_tags
-        if not valid_tags:
-            try:
-                state = {
-                    "processed_read_ids": list(processed_read_ids),
-                    "written_read_ids": list(written_read_ids),
-                    "read_to_genes": {rid: list(genes) for rid, genes in read_to_genes.items()},
-                    "tag_counts": dict(tag_counts),
-                    "tag_to_read_ids": {tag: list(rids) for tag, rids in tag_to_read_ids.items()},
-                    "valid_tags": list(valid_tags),
-                    "updated_at": time.time(),
-                }
-                tmp_path = state_path + ".tmp"
-                with open(tmp_path, "wb") as f:
-                    pickle.dump(state, f, protocol=pickle.HIGHEST_PROTOCOL)
-                os.replace(tmp_path, state_path)
-            except Exception as e:
-                logger.warning("Could not save %s filter state: %s", candidate_type, e)
-            return
-
-        valid_read_ids = set()
-        for tag in valid_tags:
-            valid_read_ids.update(tag_to_read_ids.get(tag, set()))
-        if not valid_read_ids:
-            try:
-                state = {
-                    "processed_read_ids": list(processed_read_ids),
-                    "written_read_ids": list(written_read_ids),
-                    "read_to_genes": {rid: list(genes) for rid, genes in read_to_genes.items()},
-                    "tag_counts": dict(tag_counts),
-                    "tag_to_read_ids": {tag: list(rids) for tag, rids in tag_to_read_ids.items()},
-                    "valid_tags": list(valid_tags),
-                    "updated_at": time.time(),
-                }
-                tmp_path = state_path + ".tmp"
-                with open(tmp_path, "wb") as f:
-                    pickle.dump(state, f, protocol=pickle.HIGHEST_PROTOCOL)
-                os.replace(tmp_path, state_path)
-            except Exception as e:
-                logger.warning("Could not save %s filter state: %s", candidate_type, e)
-            return
-
-        read_ids_to_write = {rid for rid in valid_read_ids if rid not in written_read_ids}
-        for tag in newly_valid_tags:
-            read_ids_to_write.update(
-                rid for rid in tag_to_read_ids.get(tag, set()) if rid not in written_read_ids
-            )
-
-        if not read_ids_to_write:
-            try:
-                state = {
-                    "processed_read_ids": list(processed_read_ids),
-                    "written_read_ids": list(written_read_ids),
-                    "read_to_genes": {rid: list(genes) for rid, genes in read_to_genes.items()},
-                    "tag_counts": dict(tag_counts),
-                    "tag_to_read_ids": {tag: list(rids) for tag, rids in tag_to_read_ids.items()},
-                    "valid_tags": list(valid_tags),
-                    "updated_at": time.time(),
-                }
-                tmp_path = state_path + ".tmp"
-                with open(tmp_path, "wb") as f:
-                    pickle.dump(state, f, protocol=pickle.HIGHEST_PROTOCOL)
-                os.replace(tmp_path, state_path)
-            except Exception as e:
-                logger.warning("Could not save %s filter state: %s", candidate_type, e)
-            return
-        output_csv_path = os.path.join(work_dir, sample_id, output_csv_name)
-        if not state_loaded and os.path.exists(output_csv_path):
-            try:
-                os.remove(output_csv_path)
-            except OSError:
-                pass
-
-        filtered_batches = []
-        write_header = not os.path.exists(output_csv_path)
-        for batch in _iter_fusion_candidates_parquet_batches(
-            candidate_type, work_dir, sample_id, columns=None
-        ):
-            if "read_id" not in batch.columns:
-                continue
-            subset = batch[batch["read_id"].isin(read_ids_to_write)]
-            if subset.empty:
-                continue
-            subset = subset.copy()
-            subset["tag"] = subset["read_id"].map(
-                lambda rid: ",".join(sorted(read_to_genes.get(rid, set())))
-                if len(read_to_genes.get(rid, set())) > 1
-                else ""
-            )
-            subset = subset[subset["tag"] != ""]
-            if subset.empty:
-                continue
-            subset.to_csv(output_csv_path, mode="a", header=write_header, index=False)
-            write_header = False
-            filtered_batches.append(subset)
-
-        if not filtered_batches:
-            return
-
-        written_read_ids.update(read_ids_to_write)
-        try:
-            state = {
-                "processed_read_ids": list(processed_read_ids),
-                "written_read_ids": list(written_read_ids),
-                "read_to_genes": {rid: list(genes) for rid, genes in read_to_genes.items()},
-                "tag_counts": dict(tag_counts),
-                "tag_to_read_ids": {tag: list(rids) for tag, rids in tag_to_read_ids.items()},
-                "valid_tags": list(valid_tags),
-                "updated_at": time.time(),
-            }
-            tmp_path = state_path + ".tmp"
-            with open(tmp_path, "wb") as f:
-                pickle.dump(state, f, protocol=pickle.HIGHEST_PROTOCOL)
-            os.replace(tmp_path, state_path)
-        except Exception as e:
-            logger.warning("Could not save %s filter state: %s", candidate_type, e)
-
-        try:
-            filtered_df = pd.read_csv(output_csv_path)
-            if not filtered_df.empty:
-                preprocess_fusion_data_standalone(
-                    filtered_df,
-                    os.path.join(work_dir, sample_id, output_pickle_name),
-                )
-        except Exception as e:
-            logger.warning("Could not preprocess %s from %s: %s", candidate_type, output_csv_path, e)
 
     _build_filtered_candidates(
         "target_candidates",
@@ -6932,6 +6672,12 @@ def finalize_fusion_accumulation_for_sample(
             work_dir, sample_id, target_panel, force=True, batch_size=1, reference=reference
         )
         
+        if result.get("status") == "success":
+            from robin.analysis.fusion_incremental import reconcile_gene_pair_calls
+
+            reconcile_gene_pair_calls(work_dir, sample_id)
+            result["gene_pairs_reconciled"] = True
+
         # If accumulation succeeded but master BED wasn't generated (e.g., no pending files),
         # generate it now as a final step
         if batman_mode and (
