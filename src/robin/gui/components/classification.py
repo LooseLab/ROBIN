@@ -8,8 +8,6 @@ import logging
 import zlib
 
 # Classification charts — design.md §8.8 (ECharts; brand / diagnostic palette)
-_BRAND_GREEN = "#10b981"
-_BRAND_GREEN_NEON = "#22c55e"
 # Distinct hues for tumour / class rows (not brand green — reserved for top/leader).
 # Light UI: deeper 600–700 shades so bars/lines read on white/light cards.
 _CLASS_TUMOUR_PALETTE_LIGHT = [
@@ -39,9 +37,6 @@ _CLASS_TUMOUR_PALETTE_DARK = [
 ]
 _BAR_RADIUS = 8
 _BAR_WIDTH_PX = 22
-_TOOLTIP_DARK_BG = "rgba(15, 23, 42, 0.96)"
-_TOOLTIP_DARK_BORDER = "#475569"
-_TOOLTIP_DARK_TEXT = "#f8fafc"
 # Medium / high confidence band fills (markArea) — keep low alpha so plots stay readable.
 _ZONE_GREEN = "rgba(16, 185, 129, 0.07)"
 _ZONE_SLATE = "rgba(100, 116, 139, 0.06)"
@@ -53,6 +48,7 @@ try:
 except ImportError:  # pragma: no cover
     ui = None
 
+from robin.gui.chart_theme import chart_palette
 from robin.gui.theme import get_user_dark_mode
 
 
@@ -63,37 +59,17 @@ def _is_dark_mode() -> bool:
 
 def _echart_surface_palette() -> Dict[str, str]:
     """Axis, title, legend, and guide-line colors for ECharts on light vs dark UI."""
-    if _is_dark_mode():
-        return {
-            "title": "#f1f5f9",
-            "axis": "#cbd5e1",
-            "axis_muted": "#94a3b8",
-            "axis_line": "#64748b",
-            "split_line": "rgba(148, 163, 184, 0.38)",
-            "legend": "#cbd5e1",
-            "bar_label": "#e2e8f0",
-            "mark_line": "#94a3b8",
-            "mark_label": "#cbd5e1",
-            "axis_pointer": "#94a3b8",
-        }
-    # Light surfaces: higher contrast than mid-slate on white (WCAG-ish body text tones).
-    return {
-        "title": "#0f172a",
-        "axis": "#1e293b",
-        "axis_muted": "#475569",
-        "axis_line": "#94a3b8",
-        "split_line": "rgba(71, 85, 105, 0.33)",
-        "legend": "#1e293b",
-        "bar_label": "#0f172a",
-        "mark_line": "#475569",
-        "mark_label": "#334155",
-        "axis_pointer": "#475569",
-    }
+    return chart_palette(_is_dark_mode())
 
 
 def _apply_palette_to_bar_chart(bar: Any, palette: Dict[str, str]) -> None:
     """Mutate bar ECharts options for readable labels on current theme."""
     o = bar.options
+    tip = o.setdefault("tooltip", {})
+    tip["backgroundColor"] = palette["tooltip_bg"]
+    tip["borderColor"] = palette["tooltip_border"]
+    tip.setdefault("textStyle", {})["color"] = palette["tooltip_text"]
+
     al = palette.get("axis_line", palette["axis"])
     o.setdefault("title", {}).setdefault("textStyle", {})["color"] = palette["title"]
     o.setdefault("xAxis", {}).setdefault("axisLabel", {})["color"] = palette["axis"]
@@ -122,6 +98,11 @@ def _apply_palette_to_bar_chart(bar: Any, palette: Dict[str, str]) -> None:
 def _apply_palette_to_ts_chart(ts: Any, palette: Dict[str, str]) -> None:
     """Mutate time-series ECharts options for readable labels on current theme."""
     o = ts.options
+    tip = o.setdefault("tooltip", {})
+    tip["backgroundColor"] = palette["tooltip_bg"]
+    tip["borderColor"] = palette["tooltip_border"]
+    tip.setdefault("textStyle", {})["color"] = palette["tooltip_text"]
+
     al = palette.get("axis_line", palette["axis"])
     o.setdefault("title", {}).setdefault("textStyle", {})["color"] = palette["title"]
     o.setdefault("legend", {}).setdefault("textStyle", {})["color"] = palette["legend"]
@@ -487,10 +468,10 @@ def add_classification_section(sample_dir: Path, launcher: Any = None) -> None:
                             "trigger": "axis",
                             "axisPointer": {"type": "shadow"},
                             "formatter": "{b}\nConfidence: {c}",
-                            "backgroundColor": _TOOLTIP_DARK_BG,
-                            "borderColor": _TOOLTIP_DARK_BORDER,
+                            "backgroundColor": pal["tooltip_bg"],
+                            "borderColor": pal["tooltip_border"],
                             "borderWidth": 1,
-                            "textStyle": {"color": _TOOLTIP_DARK_TEXT},
+                            "textStyle": {"color": pal["tooltip_text"]},
                         },
                         "grid": {
                             "left": "3%",
@@ -559,10 +540,10 @@ def add_classification_section(sample_dir: Path, launcher: Any = None) -> None:
                         },
                         "tooltip": {
                             "trigger": "axis",
-                            "backgroundColor": _TOOLTIP_DARK_BG,
-                            "borderColor": _TOOLTIP_DARK_BORDER,
+                            "backgroundColor": pal["tooltip_bg"],
+                            "borderColor": pal["tooltip_border"],
                             "borderWidth": 1,
-                            "textStyle": {"color": _TOOLTIP_DARK_TEXT},
+                            "textStyle": {"color": pal["tooltip_text"]},
                             "axisPointer": {
                                 "type": "line",
                                 "lineStyle": {"color": pal["axis_pointer"]},
@@ -787,7 +768,7 @@ def add_classification_section(sample_dir: Path, launcher: Any = None) -> None:
         for i, v in enumerate(values):
             is_top = n > 0 and i == n - 1
             if is_top:
-                bar_color = _BRAND_GREEN
+                bar_color = chart_palette(_is_dark_mode())["positive"]
             else:
                 lab = labels[i] if i < len(labels) else ""
                 bar_color = _color_for_class_name(lab) if lab else _tumour_category_color(i)
@@ -955,18 +936,18 @@ def add_classification_section(sample_dir: Path, launcher: Any = None) -> None:
                     {
                         "name": leader,
                         "type": "line",
-                        "color": _BRAND_GREEN_NEON,
+                        "color": pal["positive"],
                         "smooth": True,
                         "symbol": "none",
                         "animation": False,
                         "data": _line_pts(leader),
                         "lineStyle": {
                             "width": 3.5,
-                            "color": _BRAND_GREEN_NEON,
+                            "color": pal["positive"],
                             "shadowBlur": 14,
                             "shadowColor": "rgba(34,197,94,0.55)",
                         },
-                        "itemStyle": {"color": _BRAND_GREEN_NEON},
+                        "itemStyle": {"color": pal["positive"]},
                         "z": 10,
                     }
                 )
@@ -975,10 +956,10 @@ def add_classification_section(sample_dir: Path, launcher: Any = None) -> None:
             ts.options["legend"]["data"] = keys_top5
             ts.options["tooltip"] = {
                 "trigger": "axis",
-                "backgroundColor": _TOOLTIP_DARK_BG,
-                "borderColor": _TOOLTIP_DARK_BORDER,
+                "backgroundColor": pal["tooltip_bg"],
+                "borderColor": pal["tooltip_border"],
                 "borderWidth": 1,
-                "textStyle": {"color": _TOOLTIP_DARK_TEXT},
+                "textStyle": {"color": pal["tooltip_text"]},
                 "axisPointer": {
                     "type": "line",
                     "lineStyle": {"color": pal["axis_pointer"]},

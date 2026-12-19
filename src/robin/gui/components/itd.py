@@ -290,7 +290,7 @@ def add_itd_section(
                         ui.label(
                             "No genes with called events "
                             "(enable “Show genes with no events” to list all scanned genes)."
-                        ).classes("text-body2 text-grey-7")
+                        ).classes("text-body2 robin-text-muted")
                     else:
                         rows = view.to_dict("records")
                         _, summary_table = styled_table(
@@ -349,7 +349,7 @@ def add_itd_section(
                 elif n_events == 0:
                     ui.label(
                         "No insertions passed length / support / VAF filters."
-                    ).classes("text-body2 text-grey-7")
+                    ).classes("text-body2 robin-text-muted")
 
         show_empty.on("update:model-value", lambda _e: refresh())
         from robin.gui.client_notify import schedule_after_page_sent

@@ -155,7 +155,7 @@ class NewsFeed:
                 with ui.row().classes("items-center gap-2"):
                     ui.icon("feed", color="primary").classes("text-xl")
                     ui.label("ROBIN News").classes(
-                        "text-headline-medium text-slate-900 dark:text-slate-50"
+                        "text-headline-medium robin-text"
                     )
                 if self.last_update:
                     with ui.row().classes("items-center gap-1"):
@@ -163,7 +163,7 @@ class NewsFeed:
                         ui.label(
                             f'Updated {self.last_update.strftime("%H:%M %d/%m/%Y")}'
                         ).classes(
-                            "text-body-small text-slate-600 dark:text-slate-400"
+                            "text-body-small robin-text-muted"
                         )
 
             # Scrollable news container with elegant styling
@@ -176,7 +176,7 @@ class NewsFeed:
             with ui.row().classes("items-center gap-2 p-4"):
                 ui.icon("error", color="negative")
                 ui.label("Error Loading News").classes(
-                    "text-xl font-bold text-negative"
+                    "text-xl font-bold robin-text-error"
                 )
 
     def _news_container_alive(self) -> bool:
@@ -207,12 +207,12 @@ class NewsFeed:
 
                 if not self.news_items:
                     with ui.card().classes(
-                        "w-full rounded-lg p-4 bg-slate-50 dark:bg-slate-900/40"
+                        "w-full rounded-lg p-4 robin-bg-neutral"
                     ):
                         with ui.row().classes("items-center gap-2"):
                             ui.icon("inbox", color="gray")
                             ui.label("No news items available").classes(
-                                "text-body-medium text-slate-600 dark:text-slate-400"
+                                "text-body-medium robin-text-muted"
                             )
                     return
 
@@ -231,7 +231,7 @@ class NewsFeed:
                                 }.get(item.message_type, "info")
                                 ui.icon(icon_name, color="primary").classes("text-lg")
                                 ui.label(item.headline).classes(
-                                    "text-headline-small text-slate-900 dark:text-slate-50"
+                                    "text-headline-small robin-text"
                                 )
 
                             # Main content with proper spacing and formatting
@@ -239,7 +239,7 @@ class NewsFeed:
                                 "gap-3 pl-8"
                             ):  # Indent content under headline
                                 ui.label(item.content).classes(
-                                    "text-body-large text-slate-600 dark:text-slate-400 leading-relaxed"
+                                    "text-body-large robin-text-muted leading-relaxed"
                                 )
 
                                 # Image handling with better presentation
@@ -277,7 +277,7 @@ class NewsFeed:
                                         ):
                                             ui.icon("broken_image", color="gray")
                                             ui.label("Image unavailable").classes(
-                                                "text-gray-500 text-sm"
+                                                "robin-text-muted text-sm"
                                             )
 
                                 # Link handling with improved styling
@@ -286,7 +286,7 @@ class NewsFeed:
                                         with ui.link(
                                             target=item.link, new_tab=True
                                         ).classes(
-                                            "flex items-center gap-1 text-primary hover:text-primary-dark transition-colors"
+                                            "flex items-center gap-1 robin-text-info transition-colors"
                                         ):
                                             ui.label("Read more")
                                             ui.icon("arrow_forward", size="text-sm")
@@ -297,7 +297,7 @@ class NewsFeed:
                                     "w-full justify-end mt-2 pt-2 border-t border-[color:var(--md-outline)]"
                                 ):
                                     ui.label(f"Posted: {item.start_date}").classes(
-                                        "text-label-small text-slate-500 dark:text-slate-400 font-mono"
+                                        "text-label-small robin-text-muted font-mono"
                                     )
 
         except RuntimeError as e:

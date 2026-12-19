@@ -1,27 +1,4 @@
 /* BATMAN changes the brand chrome, not scientific status semantics. */
-.batman-mode {
-  --robin-brand: #fde311;
-  --robin-surface: #0a0a0a;
-  --robin-surface-muted: #171717;
-  --robin-text: #fafafa;
-  --robin-text-muted: #d4d4d4;
-  --robin-border: #404040;
-  --shell-chrome-top: #000000;
-  --shell-chrome-bottom: #171717;
-}
-
-.batman-mode .robin-card {
-  background: var(--robin-surface);
-  color: var(--robin-text);
-  border-color: var(--robin-border);
-}
-
-.batman-mode .robin-card__title,
-.batman-mode .robin-text-muted,
-.batman-mode .robin-card__description {
-  color: inherit;
-}
-
 /* BATMAN shell chrome: black/yellow branding stays separate from scientific
    status colours. */
 .batman-mode .q-header,
@@ -121,6 +98,15 @@
   --batman-page-muted: #525252;
   --batman-surface-border: rgba(23, 23, 23, 0.22);
   --batman-card-border: rgba(23, 23, 23, 0.28);
+  --md-surface: #FFFFFF;
+  --md-surface-container: #FFFDF2;
+  --md-surface-container-high: #FFF9E6;
+  --md-surface-container-highest: #F3EED6;
+  --md-surface-variant: #FFF9E6;
+  --md-on-surface: var(--batman-page-ink);
+  --md-on-surface-variant: var(--batman-page-muted);
+  --md-outline: #D6D3B8;
+  --md-outline-variant: var(--batman-card-border);
   --md-primary-rgb: 0, 0, 0;
   --md-primary: #000000;
   --md-primary-ink: #000000;
@@ -128,7 +114,6 @@
   --md-on-primary: #FDE311;
   --md-on-primary-container: #000000;
   --md-inverse-primary: #FDE311;
-  --semantic-positive: #000000;
   --shell-chrome-top: #000000;
   --shell-chrome-bottom: #000000;
   --shell-chrome-edge: #FDE311;
@@ -151,6 +136,18 @@
   --batman-card-border: rgba(255, 255, 255, 0.16);
   --shell-page-top: #0a0a0a;
   --shell-page-bottom: #141414;
+  --md-surface: #151515;
+  --md-surface-container: #20252B;
+  --md-surface-container-high: #2B3036;
+  --md-surface-container-highest: #3B4148;
+  --md-surface-variant: #2B3036;
+  --md-on-surface: var(--batman-page-ink);
+  --md-on-surface-variant: var(--batman-page-muted);
+  --md-outline: #475569;
+  --md-outline-variant: var(--batman-card-border);
+  --md-primary-container: #40370A;
+  --md-on-primary-container: #FDE311;
+  --robin-brand: var(--batman-yellow);
   --md-primary: #000000;
   --md-primary-ink: #FDE311;
   --md-on-primary: #FDE311;
@@ -175,9 +172,6 @@
 .batman-mode .q-btn.bg-primary,
 .batman-mode .q-btn--standard.bg-primary,
 .batman-mode .q-btn.bg-primary.text-white,
-.batman-mode .q-btn.bg-primary .q-btn__content,
-.batman-mode .q-btn.bg-primary .q-icon,
-.batman-mode .q-btn.bg-primary .block,
 .batman-mode .q-footer .q-btn--standard,
 .q-footer.batphone .q-btn--standard {
   background-color: var(--batman-black) !important;
@@ -327,10 +321,7 @@
 
 /* Primary page actions: one clear yellow surface instead of nested black and
    yellow frames. This keeps the report action prominent in both modes. */
-.batman-mode .q-page .q-btn.bg-primary,
-.batman-mode .q-page .q-btn.bg-primary .q-btn__content,
-.batman-mode .q-page .q-btn.bg-primary .q-icon,
-.batman-mode .q-page .q-btn.bg-primary .block {
+.batman-mode .q-page .q-btn.bg-primary {
   background: var(--batman-yellow) !important;
   color: var(--batman-black) !important;
 }
@@ -487,19 +478,6 @@
   color: var(--batman-on-black) !important;
 }
 
-/* Confidence bar: yellow fill is OK; label beside it must be black on white cards */
-.batman-mode .classification-insight-bar--high {
-  background-color: var(--batman-yellow) !important;
-}
-
-.batman-mode .classification-insight-level--high {
-  color: var(--batman-black) !important;
-}
-
-.body--dark.batman-mode .classification-insight-level--high {
-  color: var(--batman-on-black) !important;
-}
-
 .batman-mode .run-summary-shell {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
 }
@@ -516,41 +494,6 @@
 
 .body--dark.batman-mode .run-summary-icon.q-icon,
 .body--dark.batman-mode .run-summary-icon {
-  color: var(--batman-on-black) !important;
-}
-
-/* Threshold pills on cards: yellow tint + black text */
-.batman-mode .analysis-insight-pill--emerald {
-  background-color: var(--batman-yellow) !important;
-  color: var(--batman-on-yellow) !important;
-}
-
-.batman-mode .analysis-insight-pill--sky,
-.batman-mode .analysis-insight-pill--amber,
-.batman-mode .analysis-insight-pill--rose,
-.batman-mode .analysis-insight-pill--violet {
-  color: var(--batman-black) !important;
-}
-
-.body--dark.batman-mode .analysis-insight-pill--emerald {
-  background-color: var(--batman-black) !important;
-  color: var(--batman-on-black) !important;
-  border: 1px solid var(--batman-yellow);
-}
-
-/* Tailwind green accents on light cards → black for contrast */
-.batman-mode .classification-insight-shell .text-green-600,
-.batman-mode .classification-insight-shell .text-green-800,
-.batman-mode .classification-insight-shell .text-emerald-700,
-.batman-mode #analysis-detail-coverage .text-green-500,
-.batman-mode #analysis-detail-coverage .text-green-600,
-.batman-mode #analysis-detail-coverage .text-green-800 {
-  color: var(--batman-black) !important;
-}
-
-.body--dark.batman-mode .classification-insight-shell .text-green-600,
-.body--dark.batman-mode #analysis-detail-coverage .text-green-500,
-.body--dark.batman-mode #analysis-detail-coverage .text-green-600 {
   color: var(--batman-on-black) !important;
 }
 
@@ -571,6 +514,25 @@
   .batman-mode .q-btn.bg-primary {
     background-color: var(--batman-black) !important;
     color: var(--batman-on-black) !important;
+  }
+
+  .batman-mode .q-btn.bg-primary .q-btn__content,
+  .batman-mode .q-btn.bg-primary .q-icon {
+    color: inherit !important;
+  }
+
+  .batman-mode .q-page .q-btn--flat.text-primary,
+  .batman-mode .q-page .q-btn--outline.text-primary,
+  .batman-mode .sample-action-button {
+    color: var(--md-primary-ink) !important;
+  }
+
+  .batman-mode .q-page .q-btn--flat.text-primary:hover,
+  .batman-mode .q-page .q-btn--outline.text-primary:hover,
+  .batman-mode .sample-action-button:hover,
+  .batman-mode .sample-action-button:focus-visible {
+    background-color: var(--batman-yellow) !important;
+    color: var(--batman-on-yellow) !important;
   }
 
   .batman-mode .q-page .q-btn.bg-primary,

@@ -19,6 +19,7 @@ try:
 except ImportError:  # pragma: no cover
     ui = None
 
+from robin.gui.chart_theme import chart_palette
 from robin.gui.theme import (
     styled_table,
     register_theme_sync_callback,
@@ -1398,31 +1399,82 @@ def _cnv_chromosome_scatter_palette(dark: bool) -> List[str]:
 
 
 def _cnv_value_mode_colors(dark: bool) -> Tuple[str, str, str]:
-    """High / low / in-range scatter colours (semantic green / rose / slate)."""
-    if dark:
-        return ("#34d399", "#fb7185", "#94a3b8")
-    return ("#007AFF", "#FF3B30", "#8E8E93")
+    """Use consistent blue gains, red losses and neutral slate in both themes."""
+    palette = chart_palette(dark)
+    return palette["gain"], palette["loss"], palette["neutral"]
 
 
 def _cnv_echart_palette(dark: bool) -> Dict[str, str]:
     """Axis, title, and tooltip colours for CNV scatter plots (design.md §5, §6)."""
-    if dark:
-        return {
-            "text": "#e2e8f0",
-            "muted": "#94a3b8",
-            "axis_line": "#64748b",
-            "split": "rgba(148, 163, 184, 0.52)",
-            "tooltip_bg": "rgba(15, 23, 42, 0.96)",
-            "tooltip_border": "#334155",
-        }
-    return {
-        "text": "#0f172a",
-        "muted": "#475569",
-        "axis_line": "#94a3b8",
-        "split": "rgba(71, 85, 105, 0.33)",
-        "tooltip_bg": "rgba(255, 255, 255, 0.98)",
-        "tooltip_border": "#e2e8f0",
+    return chart_palette(dark)
+
+
+def _apply_cnv_series_theme(options: Dict[str, Any], dark: bool) -> None:
+    """Recolour the existing scatter and annotation styles without rebuilding data."""
+    palette = chart_palette(dark)
+    chrom_colors = _cnv_chromosome_scatter_palette(dark)
+    value_colors = dict(zip(("High", "Low", "Normal"), _cnv_value_mode_colors(dark)))
+    chromosome_index = 0
+    # The configured gene lollipops have their own established gain/loss
+    # convention. Keep the hues and switch only their brightness.
+    gene_colors = {
+        _CNV_GENE_GAIN_COLOR.lower(): "#fb7185" if dark else _CNV_GENE_GAIN_COLOR,
+        "#fb7185": "#fb7185" if dark else _CNV_GENE_GAIN_COLOR,
+        _CNV_GENE_LOSS_COLOR.lower(): "#60a5fa" if dark else _CNV_GENE_LOSS_COLOR,
+        "#60a5fa": "#60a5fa" if dark else _CNV_GENE_LOSS_COLOR,
     }
+
+    def recolour_gene_style(style):
+        for field in ("color", "borderColor"):
+            current = style.get(field)
+            if isinstance(current, str) and current.lower() in gene_colors:
+                style[field] = gene_colors[current.lower()]
+
+
+    for series in options.get("series", []):
+        if not isinstance(series, dict):
+            continue
+        name = str(series.get("name", ""))
+        prefix, _, contig = name.partition(" ")
+        if series.get("type") == "scatter":
+            if _cnv_contig_ok(name):
+                series.setdefault("itemStyle", {})["color"] = chrom_colors[
+                    chromosome_index % len(chrom_colors)
+                ]
+                chromosome_index += 1
+            elif prefix in value_colors and _cnv_contig_ok(contig):
+                series.setdefault("itemStyle", {})["color"] = value_colors[prefix]
+
+        # Labels on cytobands, chromosome boundaries and configured genes are
+        # presentation-only, and their coordinates remain untouched.
+        for mark_key in ("markArea", "markLine"):
+            mark = series.get(mark_key)
+            if not isinstance(mark, dict):
+                continue
+            if isinstance(mark.get("label"), dict):
+                mark["label"]["color"] = palette["mark_label"]
+            for entry in mark.get("data", []) or []:
+                points = entry if isinstance(entry, list) else [entry]
+                for point in points:
+                    if not isinstance(point, dict):
+                        continue
+                    if isinstance(point.get("label"), dict):
+                        point["label"]["color"] = palette["mark_label"]
+                    if name == _CONFIGURED_GENES_SERIES_NAME:
+                        recolour_gene_style(point.get("lineStyle", {}))
+
+        if name == _CONFIGURED_GENES_SERIES_NAME:
+            for point in series.get("data", []):
+                if isinstance(point, dict):
+                    item_style = point.setdefault("itemStyle", {})
+                    recolour_gene_style(item_style)
+                    item_style["borderColor"] = palette["surface"]
+        elif name == _CONFIGURED_GENES_LABELS_SERIES_NAME:
+            for point in series.get("data", []):
+                if isinstance(point, dict):
+                    label = point.setdefault("label", {})
+                    recolour_gene_style(label)
+                    label["backgroundColor"] = palette["tooltip_bg"]
 
 
 def _apply_cnv_echart_chrome(echart: Any, dark: bool) -> None:
@@ -1432,6 +1484,7 @@ def _apply_cnv_echart_chrome(echart: Any, dark: bool) -> None:
         o = echart.options
         if not isinstance(o, dict):
             return
+        _apply_cnv_series_theme(o, dark)
         o["backgroundColor"] = "transparent"
         o["textStyle"] = {"color": p["text"]}
         title = o.get("title")
@@ -1441,7 +1494,7 @@ def _apply_cnv_echart_chrome(echart: Any, dark: bool) -> None:
             **(o.get("tooltip") or {}),
             "backgroundColor": p["tooltip_bg"],
             "borderColor": p["tooltip_border"],
-            "textStyle": {"color": p["text"]},
+            "textStyle": {**((o.get("tooltip") or {}).get("textStyle") or {}), "color": p["tooltip_text"]},
         }
         xa = o.get("xAxis")
         if isinstance(xa, dict):

@@ -83,11 +83,11 @@ def render_candidate_svg(candidate: dict[str, Any], width: int = 1500) -> str:
     product_height = max(len(models), 1) * 108
     height = 405 + product_height
     left, right = 42, width - 42
-    green, red = "#2f855a", "#c2413b"
+    green, red = "var(--robin-fusion-gene-a, #2f855a)", "var(--robin-fusion-gene-b, #c2413b)"
     elements = [
         f'<svg viewBox="0 0 {width} {height}" role="img" '
         f'aria-label="{escape(gene_a["name"])} {escape(gene_b["name"])} fusion model" '
-        'style="width:100%;height:auto;display:block;background:#fff">',
+        'style="width:100%;height:auto;display:block;background:var(--robin-surface, #ffffff)">',
         _svg_text(
             left,
             34,
@@ -100,9 +100,9 @@ def render_candidate_svg(candidate: dict[str, Any], width: int = 1500) -> str:
             61,
             _candidate_summary(candidate, bundle),
             15,
-            color="#52606d",
+            color="var(--robin-text-muted, #52606d)",
         ),
-        '<line x1="0" y1="82" x2="100%" y2="82" stroke="#d8e0e5"/>',
+        '<line x1="0" y1="82" x2="100%" y2="82" stroke="var(--robin-border, #d8e0e5)"/>',
     ]
 
     _draw_gene_track(elements, gene_a, left, right, 145, green)
@@ -118,7 +118,7 @@ def render_candidate_svg(candidate: dict[str, Any], width: int = 1500) -> str:
                 369,
                 "Exon-scale candidate molecules; spacing is compressed and not genomic scale.",
                 13,
-                color="#667580",
+                color="var(--robin-text-muted, #667580)",
             ),
         ]
     )
@@ -129,7 +129,7 @@ def render_candidate_svg(candidate: dict[str, Any], width: int = 1500) -> str:
                 414,
                 "No fusion product model could be resolved from these reads.",
                 14,
-                color="#667580",
+                color="var(--robin-text-muted, #667580)",
             )
         )
     for index, model in enumerate(models):
@@ -191,7 +191,7 @@ def _draw_gene_track(
             y - 20,
             f'{gene["chrom"]}:{int(gene["start"]):,}-{int(gene["end"]):,}',
             12,
-            color="#667580",
+            color="var(--robin-text-muted, #667580)",
         )
     )
     output.append(
@@ -208,7 +208,7 @@ def _draw_gene_track(
         label = f'E{exon.get("number")}' if exon.get("number") else ""
         output.append(
             f'<rect x="{exon_x:.1f}" y="{y - 15}" width="{exon_width:.1f}" '
-            f'height="30" rx="2" fill="{color}" stroke="#fff" stroke-width="2"/>'
+            f'height="30" rx="2" fill="{color}" stroke="var(--robin-surface, #ffffff)" stroke-width="2"/>'
         )
         if label and exon_width > 24:
             output.append(
@@ -256,7 +256,7 @@ def _draw_observed_join(
     output.append(
         f'<line x1="{coords[0][0]:.1f}" y1="{coords[0][1] + 18}" '
         f'x2="{coords[1][0]:.1f}" y2="{coords[1][1] - 18}" '
-        'stroke="#71808a" stroke-width="2" stroke-dasharray="7 6"/>'
+        'stroke="var(--robin-text-muted, #71808a)" stroke-width="2" stroke-dasharray="7 6"/>'
     )
     output.append(
         _svg_text(
@@ -264,7 +264,7 @@ def _draw_observed_join(
             (coords[0][1] + coords[1][1]) / 2,
             "observed join",
             12,
-            color="#52606d",
+            color="var(--robin-text-muted, #52606d)",
             anchor="middle",
         )
     )
@@ -283,7 +283,7 @@ def _draw_breakpoint_support(
             y + 22,
             _support_label(total) + " total reads spanning inferred breakpoint loci",
             12,
-            color="#667580",
+            color="var(--robin-text-muted, #667580)",
         )
     )
     output.append(
@@ -292,7 +292,7 @@ def _draw_breakpoint_support(
             y + 22,
             "5'→3': " + _support_label(support.get("fiveToThree") or {}),
             12,
-            color="#667580",
+            color="var(--robin-text-muted, #667580)",
         )
     )
     output.append(
@@ -301,7 +301,7 @@ def _draw_breakpoint_support(
             y + 22,
             "3'→5': " + _support_label(support.get("threeToFive") or {}),
             12,
-            color="#667580",
+            color="var(--robin-text-muted, #667580)",
         )
     )
 
@@ -325,8 +325,8 @@ def _draw_product_model(
             weight=750,
         )
     )
-    output.append(_svg_text(x1 + 285, y + 25, "5′", 12, color="#667580"))
-    output.append(_svg_text(x2, y + 25, "3′", 12, color="#667580", anchor="end"))
+    output.append(_svg_text(x1 + 285, y + 25, "5′", 12, color="var(--robin-text-muted, #667580)"))
+    output.append(_svg_text(x2, y + 25, "3′", 12, color="var(--robin-text-muted, #667580)", anchor="end"))
     parts = list(model.get("parts") or [])
     if not parts:
         return
@@ -363,7 +363,7 @@ def _draw_product_model(
                 output.append(
                     f'<rect x="{exon_cursor:.1f}" y="{y + 39}" '
                     f'width="{exon_width:.1f}" height="28" rx="2" '
-                    f'fill="{color}" stroke="#fff" stroke-width="1.5"/>'
+                    f'fill="{color}" stroke="var(--robin-surface, #ffffff)" stroke-width="1.5"/>'
                 )
                 label = f'E{exon.get("number")}' if exon.get("number") else ""
                 if label and exon_width > 24:
@@ -386,7 +386,7 @@ def _draw_product_model(
                 f'{(part.get("gene") or {}).get("name", "gene")} '
                 f'gene-{"forward" if part.get("orientation") == "+" else "reverse"}',
                 11,
-                color="#52606d",
+                color="var(--robin-text-muted, #52606d)",
             )
         )
         cursor += width + gap
@@ -430,7 +430,7 @@ def _svg_text(
     text: str,
     size: int,
     *,
-    color: str = "#18242c",
+    color: str = "var(--robin-text, #18242c)",
     weight: int = 500,
     anchor: str = "start",
 ) -> str:

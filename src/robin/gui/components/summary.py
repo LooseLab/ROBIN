@@ -207,17 +207,17 @@ def _run_info_section(sample_dir: Path, sample_id: str):
             if warning_level == "info":
                 box_classes = (
                     "w-full flex items-start gap-2 rounded-lg border border-slate-300 "
-                    "bg-slate-50 px-4 py-3 text-slate-700"
+                    "robin-bg-neutral px-4 py-3 robin-text-muted"
                 )
-                icon_classes = "text-slate-600 mt-0.5"
+                icon_classes = "robin-text-muted mt-0.5"
                 icon_name = "info"
                 title = "Methylation model"
             else:
                 box_classes = (
                     "w-full flex items-start gap-2 rounded-lg border border-amber-400 "
-                    "bg-amber-50 px-4 py-3 text-amber-900"
+                    "robin-bg-warning px-4 py-3 robin-text-warning"
                 )
-                icon_classes = "text-amber-700 mt-0.5"
+                icon_classes = "robin-text-warning mt-0.5"
                 icon_name = "warning"
                 title = "Methylation model warning"
             with ui.element("div").classes(box_classes):
@@ -663,19 +663,19 @@ def _create_classification_dashboard_card(title: str, classification: str, icon:
             ui.label(title).classes("robin-card__title")
             
             # Icon in circular background
-            with ui.row().classes("w-7 h-7 bg-blue-100 rounded-full flex items-center justify-center"):
-                ui.icon(icon).classes("w-3.5 h-3.5 text-blue-600")
+            with ui.row().classes("w-7 h-7 robin-bg-info rounded-full flex items-center justify-center"):
+                ui.icon(icon).classes("w-3.5 h-3.5 robin-text-info")
         
         # Main classification result with confidence badge
         with ui.row().classes("flex items-center justify-between mb-1"):
-            classification_label = ui.label(classification).classes("text-xl font-bold text-gray-900")
+            classification_label = ui.label(classification).classes("text-xl font-bold robin-text")
             # Confidence level badge
-            confidence_badge = ui.label("Loading...").classes("px-2 py-1 text-xs font-medium rounded-full bg-gray-100 text-gray-600")
+            confidence_badge = ui.label("Loading...").classes("px-2 py-1 text-xs font-medium rounded-full robin-bg-neutral robin-text-muted")
         
         # Compact details in a single row
         with ui.row().classes("flex items-center justify-between mb-1"):
-            confidence_label = ui.label("Confidence: Loading...").classes("text-xs font-medium text-gray-700")
-            features_label = ui.label("Features: Loading...").classes("text-xs text-gray-500")
+            confidence_label = ui.label("Confidence: Loading...").classes("text-xs font-medium robin-text-muted")
+            features_label = ui.label("Features: Loading...").classes("text-xs robin-text-muted")
         
         # Description
         ui.label(description).classes("robin-card__description")
@@ -699,17 +699,17 @@ def _create_classification_card(
 ) -> Dict[str, Any]:
     """Create a classification summary card. Returns labels for updating."""
     labels = {}
-    with ui.card().classes("flex-1 elevation-4 rounded-xl bg-gradient-to-br from-blue-50 to-indigo-50 border-l-4 border-blue-500"):
-        ui.label(f"{title}").classes("font-bold text-blue-800 mb-2")
+    with ui.card().classes("flex-1 elevation-4 rounded-xl robin-bg-info border-l-4 border-blue-500"):
+        ui.label(f"{title}").classes("font-bold robin-text-info mb-2")
         ui.separator().classes().style("border: 1px solid var(--md-primary)")
-        labels["classification"] = ui.label(f"Class: {classification}").classes("font-bold text-medium text-blue-600")
+        labels["classification"] = ui.label(f"Class: {classification}").classes("font-bold text-medium robin-text-info")
         confidence_color = _get_confidence_color(confidence_level)
-        labels["confidence"] = ui.label(f"Confidence: {confidence}").classes(f"text-sm text-{confidence_color}-600")
-        labels["confidence_level"] = ui.label(confidence_level).classes(f"text-sm text-{confidence_color}-600")
+        labels["confidence"] = ui.label(f"Confidence: {confidence}").classes(f"text-sm {confidence_color}")
+        labels["confidence_level"] = ui.label(confidence_level).classes(f"text-sm {confidence_color}")
         if model:
-            ui.label(f"Model: {model}").classes("text-sm text-blue-600")
+            ui.label(f"Model: {model}").classes("text-sm robin-text-info")
         if features and features_label:
-            labels["features"] = ui.label(f"Features: {features_label}").classes("text-sm text-blue-600")
+            labels["features"] = ui.label(f"Features: {features_label}").classes("text-sm robin-text-info")
 
     return labels
 
@@ -805,27 +805,27 @@ def _create_coverage_dashboard_card() -> Dict[str, Any]:
             ui.label("Coverage Analysis").classes("robin-card__title")
             
             # Icon in circular background
-            with ui.row().classes("w-7 h-7 bg-blue-100 rounded-full flex items-center justify-center"):
-                ui.icon("analytics").classes("w-3.5 h-3.5 text-blue-600")
+            with ui.row().classes("w-7 h-7 robin-bg-info rounded-full flex items-center justify-center"):
+                ui.icon("analytics").classes("w-3.5 h-3.5 robin-text-info")
         
         # Main quality result with badge
         with ui.row().classes("flex items-center justify-between mb-1"):
-            quality_label = ui.label("Loading...").classes("text-xl font-bold text-gray-900")
+            quality_label = ui.label("Loading...").classes("text-xl font-bold robin-text")
             # Coverage badge
-            coverage_badge = ui.label("--x").classes("px-2 py-1 text-xs font-medium rounded-full bg-gray-100 text-gray-600")
+            coverage_badge = ui.label("--x").classes("px-2 py-1 text-xs font-medium rounded-full robin-bg-neutral robin-text-muted")
         
         # Coverage details in compact layout
         with ui.column().classes("mb-2"):
-            global_coverage_label = ui.label("Global: Loading...").classes("text-xs text-gray-600")
-            target_coverage_label = ui.label("Targets: Loading...").classes("text-xs text-gray-600")
-            enrichment_label = ui.label("Enrichment: Loading...").classes("text-xs text-gray-600")
+            global_coverage_label = ui.label("Global: Loading...").classes("text-xs robin-text-muted")
+            target_coverage_label = ui.label("Targets: Loading...").classes("text-xs robin-text-muted")
+            enrichment_label = ui.label("Enrichment: Loading...").classes("text-xs robin-text-muted")
         
         # Coverage thresholds as small badges
         with ui.row().classes("gap-1 flex-wrap"):
-            ui.label("≥30x").classes("px-1 py-0.5 text-xs bg-green-100 text-green-800 rounded")
-            ui.label("≥20x").classes("px-1 py-0.5 text-xs bg-blue-100 text-blue-800 rounded")
-            ui.label("≥10x").classes("px-1 py-0.5 text-xs bg-yellow-100 text-yellow-800 rounded")
-            ui.label("<10x").classes("px-1 py-0.5 text-xs bg-red-100 text-red-800 rounded")
+            ui.label("≥30x").classes("px-1 py-0.5 text-xs robin-bg-success robin-text-success rounded")
+            ui.label("≥20x").classes("px-1 py-0.5 text-xs robin-bg-info robin-text-info rounded")
+            ui.label("≥10x").classes("px-1 py-0.5 text-xs robin-bg-warning robin-text-warning rounded")
+            ui.label("<10x").classes("px-1 py-0.5 text-xs robin-bg-error robin-text-error rounded")
         
         return {
             "quality": quality_label,
@@ -899,21 +899,21 @@ def _create_cnv_dashboard_card() -> Dict[str, Any]:
             ui.label("Copy Number Analysis").classes("robin-card__title")
             
             # Icon in circular background
-            with ui.row().classes("w-7 h-7 bg-purple-100 rounded-full flex items-center justify-center"):
-                ui.icon("person").classes("w-3.5 h-3.5 text-purple-600")
+            with ui.row().classes("w-7 h-7 robin-bg-violet rounded-full flex items-center justify-center"):
+                ui.icon("person").classes("w-3.5 h-3.5 robin-text-violet")
         
         # Main genetic sex result
-        genetic_sex_label = ui.label("Loading...").classes("text-xl font-bold text-gray-900 mb-1")
+        genetic_sex_label = ui.label("Loading...").classes("text-xl font-bold robin-text mb-1")
         
         # Analysis details in compact layout
         with ui.column().classes("mb-2"):
-            bin_width_label = ui.label("Bin Width: Loading...").classes("text-xs text-gray-600")
-            variance_label = ui.label("Variance: Loading...").classes("text-xs text-gray-600")
+            bin_width_label = ui.label("Bin Width: Loading...").classes("text-xs robin-text-muted")
+            variance_label = ui.label("Variance: Loading...").classes("text-xs robin-text-muted")
         
         # CNV counts as badges
         with ui.row().classes("gap-2 mb-1"):
-            gained_badge = ui.label("Gained: --").classes("px-2 py-1 text-xs font-medium rounded-full bg-green-100 text-green-800")
-            lost_badge = ui.label("Lost: --").classes("px-2 py-1 text-xs font-medium rounded-full bg-red-100 text-red-800")
+            gained_badge = ui.label("Gained: --").classes("px-2 py-1 text-xs font-medium rounded-full robin-bg-success robin-text-success")
+            lost_badge = ui.label("Lost: --").classes("px-2 py-1 text-xs font-medium rounded-full robin-bg-error robin-text-error")
         
         # Description
         ui.label("Copy number analysis across genome with breakpoint detection").classes("robin-card__description")
@@ -999,19 +999,19 @@ def _create_mgmt_dashboard_card() -> Dict[str, Any]:
             ui.label("MGMT Analysis").classes("robin-card__title")
             
             # Icon in circular background
-            with ui.row().classes("w-7 h-7 bg-orange-100 rounded-full flex items-center justify-center"):
-                ui.icon("science").classes("w-3.5 h-3.5 text-orange-600")
+            with ui.row().classes("w-7 h-7 robin-bg-caution rounded-full flex items-center justify-center"):
+                ui.icon("science").classes("w-3.5 h-3.5 robin-text-caution")
         
         # Main status result with badge
         with ui.row().classes("flex items-center justify-between mb-1"):
-            status_label = ui.label("Loading...").classes("text-xl font-bold text-gray-900")
+            status_label = ui.label("Loading...").classes("text-xl font-bold robin-text")
             # Methylation badge
-            methylation_badge = ui.label("--%").classes("px-2 py-1 text-xs font-medium rounded-full bg-gray-100 text-gray-600")
+            methylation_badge = ui.label("--%").classes("px-2 py-1 text-xs font-medium rounded-full robin-bg-neutral robin-text-muted")
         
         # Analysis details in compact layout
         with ui.column().classes("mb-2"):
-            average_methylation_label = ui.label("Average: Loading...").classes("text-xs text-gray-600")
-            prediction_score_label = ui.label("Score: Loading...").classes("text-xs text-gray-600")
+            average_methylation_label = ui.label("Average: Loading...").classes("text-xs robin-text-muted")
+            prediction_score_label = ui.label("Score: Loading...").classes("text-xs robin-text-muted")
         
         # Description
         cpg_sites_label = ui.label("MGMT status determined from methylation analysis of -- CpG sites").classes("robin-card__description")
@@ -1090,17 +1090,17 @@ def _create_fusion_dashboard_card() -> Dict[str, Any]:
             ui.label("Fusion Analysis").classes("robin-card__title")
             
             # Icon in circular background
-            with ui.row().classes("w-7 h-7 bg-green-100 rounded-full flex items-center justify-center"):
-                ui.icon("merge").classes("w-3.5 h-3.5 text-green-600")
+            with ui.row().classes("w-7 h-7 robin-bg-success rounded-full flex items-center justify-center"):
+                ui.icon("merge").classes("w-3.5 h-3.5 robin-text-success")
         
         # Panel info and main result
         with ui.row().classes("flex items-center justify-between mb-1"):
-            panel_label = ui.label("Panel: --").classes("text-sm font-medium text-gray-700")
-            target_fusions_badge = ui.label("-- target fusions").classes("px-2 py-1 text-xs font-medium rounded-full bg-blue-100 text-blue-800")
+            panel_label = ui.label("Panel: --").classes("text-sm font-medium robin-text-muted")
+            target_fusions_badge = ui.label("-- target fusions").classes("px-2 py-1 text-xs font-medium rounded-full robin-bg-info robin-text-info")
         
         # Analysis details in compact layout
         with ui.column().classes("mb-2"):
-            genome_fusions_label = ui.label("-- genome wide fusions").classes("text-xs text-gray-600")
+            genome_fusions_label = ui.label("-- genome wide fusions").classes("text-xs robin-text-muted")
         
         # Description
         ui.label("Fusion candidates identified from reads with supplementary alignments").classes("robin-card__description")
@@ -2259,27 +2259,27 @@ def _extract_itd_data(sample_dir: Path) -> Dict[str, Any]:
 def _get_confidence_color(confidence_level: str) -> str:
     """Get the appropriate color class for confidence level."""
     if "High" in confidence_level:
-        return "text-green-600"
+        return "robin-text-success"
     elif "Medium" in confidence_level:
-        return "text-blue-600"
+        return "robin-text-info"
     elif "Low" in confidence_level:
-        return "text-orange-600"
+        return "robin-text-caution"
     else:
-        return "text-gray-600"
+        return "robin-text-muted"
 
 
 def _get_quality_color(quality: str) -> str:
     """Get the appropriate color class for quality status."""
     if quality == "Excellent":
-        return "text-green-600"
+        return "robin-text-success"
     elif quality == "Good":
-        return "text-blue-600"
+        return "robin-text-info"
     elif quality == "Moderate":
-        return "text-orange-600"
+        return "robin-text-caution"
     elif quality == "Insufficient":
-        return "text-red-600"
+        return "robin-text-error"
     else:
-        return "text-gray-600"
+        return "robin-text-muted"
 
 
 def _get_coverage_badge_color(coverage: str) -> str:
@@ -2302,11 +2302,11 @@ def _get_coverage_badge_color(coverage: str) -> str:
 def _get_methylation_color(status: str) -> str:
     """Get the appropriate color class for methylation status."""
     if "Methylated" in status:
-        return "text-green-600"
+        return "robin-text-success"
     elif "Unmethylated" in status:
-        return "text-orange-600"
+        return "robin-text-caution"
     else:
-        return "text-gray-600"
+        return "robin-text-muted"
 
 
 def _get_confidence_level(confidence: float, classifier: str = "default") -> str:
@@ -2317,11 +2317,11 @@ def _get_confidence_level(confidence: float, classifier: str = "default") -> str
 def _get_confidence_badge_classes(confidence: float) -> str:
     """Get CSS classes for confidence level badge based on confidence score."""
     if confidence >= 0.80:
-        return "px-2 py-1 text-xs font-medium rounded-full bg-green-100 text-green-800"
+        return "robin-status-badge robin-bg-success robin-text-success"
     elif confidence >= 0.50:
-        return "px-2 py-1 text-xs font-medium rounded-full bg-yellow-100 text-yellow-800"
+        return "robin-status-badge robin-bg-warning robin-text-warning"
     else:
-        return "px-2 py-1 text-xs font-medium rounded-full bg-red-100 text-red-800"
+        return "robin-status-badge robin-bg-error robin-text-error"
 
 
 def _get_methylation_badge_color(methylation: str) -> str:

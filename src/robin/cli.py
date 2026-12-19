@@ -2646,6 +2646,7 @@ def _initialize_ray(num_cpus: Optional[int], include_dashboard: bool = True) -> 
             # Suppress Ray logging to prevent interference with progress bars
             import logging
             import json
+            from time import monotonic
 
             ray_logger = logging.getLogger("ray")
             ray_logger.setLevel(logging.ERROR)
@@ -2667,8 +2668,9 @@ def _initialize_ray(num_cpus: Optional[int], include_dashboard: bool = True) -> 
                 init_kwargs = {
                     "num_cpus": num_cpus,
                     "ignore_reinit_error": True,
+                    "include_dashboard": include_dashboard,
                     "object_store_memory": 1000000000,  # 1GB object store
-                    "temp_dir": "/tmp/ray",  # Use /tmp for temporary files
+                    "_temp_dir": "/tmp/ray",  # Use /tmp for temporary files
                     "_system_config": {
                         "object_spilling_config": json.dumps(
                             {
@@ -2678,7 +2680,6 @@ def _initialize_ray(num_cpus: Optional[int], include_dashboard: bool = True) -> 
                         ),
                         "max_direct_call_object_size": 1000000,  # 1MB
                         "object_store_full_delay_ms": 100,
-                        "object_store_full_max_retries": 0,
                     },
                 }
 
@@ -2692,6 +2693,7 @@ def _initialize_ray(num_cpus: Optional[int], include_dashboard: bool = True) -> 
                         }
                     )
 
+                started = monotonic()
                 try:
                     ray.init(**init_kwargs)
                 except TypeError:
@@ -2700,7 +2702,7 @@ def _initialize_ray(num_cpus: Optional[int], include_dashboard: bool = True) -> 
                     init_kwargs.pop("include_dashboard", None)
                     init_kwargs.pop("dashboard_host", None)
                     ray.init(**init_kwargs)
-                pass  # Ray initialized successfully
+                logging.info("Ray initialization completed in %.2fs", monotonic() - started)
             except Exception as e:
                 click.echo(f"Warning: Failed to initialize Ray: {e}", err=True)
         else:
@@ -3631,6 +3633,7 @@ def workflow(
             # Ensure Ray is initialized if CPUs not specified
             try:
                 import ray
+                from time import monotonic
 
                 # Raise dashboard/State API job list limit (default 10k) if not set
                 if "RAY_MAX_LIMIT_FROM_DATA_SOURCE" not in os.environ:
@@ -3640,6 +3643,7 @@ def workflow(
                     # Apply preset CPU caps for Ray Core if provided
                     init_kwargs = {
                         "ignore_reinit_error": True,
+                        "include_dashboard": ray_dashboard,
                     }
 
                     if ray_dashboard:
@@ -3654,6 +3658,7 @@ def workflow(
 
                     if preset in {"p2i", "standard"}:
                         init_kwargs["num_cpus"] = 2 if preset == "p2i" else 6  # Increased from 4 to 6 for standard
+                    started = monotonic()
                     try:
                         ray.init(**init_kwargs)
                     except TypeError:
@@ -3661,6 +3666,7 @@ def workflow(
                         init_kwargs.pop("include_dashboard", None)
                         init_kwargs.pop("dashboard_host", None)
                         ray.init(**init_kwargs)
+                    logging.info("Ray initialization completed in %.2fs", monotonic() - started)
             except Exception:
                 pass
 

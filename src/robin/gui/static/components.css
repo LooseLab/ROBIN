@@ -28,6 +28,28 @@
   color: var(--robin-text-muted);
 }
 
+/* Semantic classes travel with the content through both themes. */
+.robin-text { color: var(--robin-text); }
+.robin-bg-surface { background: var(--robin-surface); }
+.no-pagination .q-table__bottom { display: none !important; }
+
+.robin-text-neutral { color: var(--robin-neutral-ink); }
+.robin-bg-neutral { background-color: var(--robin-neutral-surface); }
+.robin-text-success { color: var(--robin-success-ink); }
+.robin-bg-success { background-color: var(--robin-success-surface); }
+.robin-text-info { color: var(--robin-info-ink); }
+.robin-bg-info { background-color: var(--robin-info-surface); }
+.robin-text-warning { color: var(--robin-warning-ink); }
+.robin-bg-warning { background-color: var(--robin-warning-surface); }
+.robin-text-caution { color: var(--robin-caution-ink); }
+.robin-bg-caution { background-color: var(--robin-caution-surface); }
+.robin-text-error { color: var(--robin-error-ink); }
+.robin-bg-error { background-color: var(--robin-error-surface); }
+.robin-text-violet { color: var(--robin-violet-ink); }
+.robin-bg-violet { background-color: var(--robin-violet-surface); }
+.robin-text-teal { color: var(--robin-teal-ink); }
+.robin-bg-teal { background-color: var(--robin-teal-surface); }
+
 .robin-card--interactive {
   cursor: pointer;
   transition: transform 150ms ease, box-shadow 150ms ease;
@@ -79,7 +101,7 @@
 .compact-table .q-table {
   table-layout: auto;
   color: var(--md-on-surface);
-  background-color: var(--md-surface-container);
+  background-color: var(--robin-surface);
 }
 
 .compact-table .q-table th,
@@ -92,7 +114,7 @@
 }
 
 .compact-table .q-table tbody tr > td {
-  color: var(--md-on-surface) !important;
+  color: var(--md-on-surface);
 }
 
 .compact-table .q-table thead tr > th {
@@ -106,6 +128,22 @@
 
 .compact-table .q-table tbody tr:hover {
   background-color: var(--md-surface-container-high);
+}
+
+.compact-table .q-table tbody tr.selected,
+.compact-table .q-table tbody tr[aria-selected="true"] {
+  background-color: var(--md-primary-container);
+}
+
+.compact-table .q-table__sort-icon,
+.compact-table .q-table__bottom .q-btn,
+.compact-table .q-table__bottom .q-field__native {
+  color: var(--robin-text-muted);
+}
+
+.compact-table .q-table tbody tr.selected > td,
+.compact-table .q-table tbody tr[aria-selected="true"] > td {
+  color: var(--md-on-primary-container);
 }
 
 .compact-table .q-table__separator,
@@ -172,14 +210,15 @@
   border-radius: 0.75rem !important;
   border: 1px solid var(--robin-border);
   background: var(--robin-surface);
+  color: var(--robin-text);
   box-shadow: 0 25px 50px -12px rgba(15, 23, 42, 0.2);
 }
 
 .body--dark .q-dialog .q-card.robin-dialog-surface,
 .body--dark .q-dialog .robin-dialog-surface {
   background: var(--md-surface-container-high);
-  border-color: rgba(51, 65, 85, 0.75);
-  color: var(--md-on-surface);
+  border-color: var(--robin-border);
+  color: var(--robin-text);
 }
 
 .body--dark .q-dialog .robin-dialog-surface .text-gray-500,
@@ -571,6 +610,12 @@ a:active:not(.browser-window *) {
 /* NiceGUI 4 places Quasar's important utility rules in a CSS layer.
    Use its earlier overrides layer so themed foregrounds beat text-white. */
 @layer overrides {
+  body:not(.batman-mode) .q-btn--flat.text-primary,
+  body:not(.batman-mode) .q-btn--outline.text-primary,
+  body:not(.batman-mode) .sample-action-button.q-btn {
+    color: var(--md-primary-ink) !important;
+  }
+
   body:not(.batman-mode) .q-btn.bg-primary {
     color: var(--md-on-primary) !important;
   }
@@ -582,4 +627,27 @@ a:active:not(.browser-window *) {
     background: var(--md-secondary) !important;
     color: var(--md-on-secondary) !important;
   }
+}
+
+/* Explicit semantic styles override framework colour utilities. */
+@layer overrides {
+  .robin-text { color: var(--robin-text) !important; }
+  .robin-text-muted { color: var(--robin-text-muted) !important; }
+  .robin-bg-surface { background: var(--robin-surface) !important; }
+  .robin-text-neutral { color: var(--robin-neutral-ink) !important; }
+  .robin-bg-neutral { background-color: var(--robin-neutral-surface) !important; }
+  .robin-text-success { color: var(--robin-success-ink) !important; }
+  .robin-bg-success { background-color: var(--robin-success-surface) !important; }
+  .robin-text-info { color: var(--robin-info-ink) !important; }
+  .robin-bg-info { background-color: var(--robin-info-surface) !important; }
+  .robin-text-warning { color: var(--robin-warning-ink) !important; }
+  .robin-bg-warning { background-color: var(--robin-warning-surface) !important; }
+  .robin-text-caution { color: var(--robin-caution-ink) !important; }
+  .robin-bg-caution { background-color: var(--robin-caution-surface) !important; }
+  .robin-text-error { color: var(--robin-error-ink) !important; }
+  .robin-bg-error { background-color: var(--robin-error-surface) !important; }
+  .robin-text-violet { color: var(--robin-violet-ink) !important; }
+  .robin-bg-violet { background-color: var(--robin-violet-surface) !important; }
+  .robin-text-teal { color: var(--robin-teal-ink) !important; }
+  .robin-bg-teal { background-color: var(--robin-teal-surface) !important; }
 }

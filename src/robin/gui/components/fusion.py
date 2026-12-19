@@ -41,6 +41,7 @@ except ImportError:  # pragma: no cover
     ui = None
     background_tasks = None
 
+from robin.gui.chart_theme import apply_matplotlib_theme
 from robin.gui.theme import get_user_dark_mode
 
 
@@ -91,11 +92,11 @@ def _render_paged_df_table(
         rows_per_page_options=[25, 50, 100, 250],
     )
 
-    count_label = ui.label("").classes("text-xs text-gray-500")
+    count_label = ui.label("").classes("text-xs robin-text-muted")
     if preview_mode:
         ui.label(
             f"Preview mode: showing first {len(source_df):,} rows of {len(df):,}."
-        ).classes("text-xs text-amber-600")
+        ).classes("text-xs robin-text-warning")
 
     def _fill_from_pagination(pag: Dict[str, Any]) -> None:
         total = len(page_state["filtered_positions"])
@@ -189,45 +190,8 @@ def _is_dark_mode() -> bool:
 
 
 def _apply_fusion_figure_theme(fig: Any, dark: bool) -> None:
-    """Adjust matplotlib fusion figure for light vs dark UI (same surface as MGMT, design.md §6)."""
-    if fig is None:
-        return
-    if dark:
-        bg = "#0f172a"
-        fg = "#e2e8f0"
-        fg_muted = "#94a3b8"
-    else:
-        bg = "#ffffff"
-        fg = "#0f172a"
-        fg_muted = "#475569"
-    try:
-        fig.patch.set_facecolor(bg)
-        for ax in fig.get_axes():
-            try:
-                ax.set_facecolor(bg)
-                ax.tick_params(colors=fg_muted)
-                ax.xaxis.label.set_color(fg_muted)
-                ax.yaxis.label.set_color(fg_muted)
-                ax.title.set_color(fg)
-                for spine in ax.spines.values():
-                    spine.set_color(fg_muted)
-                leg = ax.get_legend()
-                if leg is not None:
-                    fr = leg.get_frame()
-                    if fr is not None:
-                        fr.set_facecolor(bg)
-                        fr.set_edgecolor(fg_muted)
-                    for t in leg.get_texts():
-                        t.set_color(fg)
-            except Exception:
-                continue
-        for txt in getattr(fig, "texts", []) or []:
-            try:
-                txt.set_color(fg)
-            except Exception:
-                pass
-    except Exception:
-        pass
+    """Apply the shared scientific figure theme to this GUI figure."""
+    apply_matplotlib_theme(fig, dark)
 
 
 def _rename_and_sort(df: pd.DataFrame) -> pd.DataFrame:
@@ -1070,7 +1034,7 @@ def _make_fusion_table(container: Any, df: pd.DataFrame) -> Any:
     """Create or update a NiceGUI table for fusion candidates and return it."""
     if df is None or df.empty:
         with container:
-            ui.label("No fusion candidates found yet").classes("text-gray-600")
+            ui.label("No fusion candidates found yet").classes("robin-text-muted")
         return None
 
     with container:
@@ -1585,7 +1549,7 @@ def _make_master_bed_summary_table(container: Any, df: pd.DataFrame, sample_dir:
 
     if summary_df.empty:
         with container:
-            ui.label("No master BED events found").classes("text-gray-600")
+            ui.label("No master BED events found").classes("robin-text-muted")
         return None
 
     with container:
@@ -1651,7 +1615,7 @@ def _make_master_bed_summary_table(container: Any, df: pd.DataFrame, sample_dir:
         total_reads = summary_df["read_count"].sum()
         ui.label(
             f"Total events: {total_events} | Total supporting reads: {total_reads}"
-        ).classes("text-xs text-gray-500 mt-1")
+        ).classes("text-xs robin-text-muted mt-1")
 
         return table
 
@@ -2128,7 +2092,7 @@ def _make_fusion_summary_table(container: Any, annotated_data: pd.DataFrame, goo
     """Create a summary table showing fusion pairs with chromosomes, positions, and read counts."""
     if annotated_data is None or annotated_data.empty:
         with container:
-            ui.label("No fusion data available").classes("text-gray-600")
+            ui.label("No fusion data available").classes("robin-text-muted")
         return None
 
     with container:
@@ -2145,14 +2109,14 @@ def _make_fusion_summary_table(container: Any, annotated_data: pd.DataFrame, goo
                 filtered_data = annotated_data
 
             if filtered_data.empty:
-                ui.label("No fusion pairs found").classes("text-gray-600")
+                ui.label("No fusion pairs found").classes("robin-text-muted")
                 return None
 
             # Cluster fusion reads by similar coordinates
             clustered_data = _cluster_fusion_reads(filtered_data, max_distance=10000, use_breakpoint_validation=True)
 
             if clustered_data.empty:
-                ui.label("No fusion pairs found").classes("text-gray-600")
+                ui.label("No fusion pairs found").classes("robin-text-muted")
                 return None
 
             # Sort by read count (descending)
@@ -2222,13 +2186,13 @@ def _make_fusion_summary_table(container: Any, annotated_data: pd.DataFrame, goo
             # Add summary information
             total_fusions = len(aggregated)
             total_reads = aggregated["reads"].sum()
-            ui.label(f"Total fusions: {total_fusions} | Total supporting reads: {total_reads}").classes("text-xs text-gray-500 mt-1")
+            ui.label(f"Total fusions: {total_fusions} | Total supporting reads: {total_reads}").classes("text-xs robin-text-muted mt-1")
 
             return table
 
         except Exception as e:
             logging.exception(f"[Fusion] Failed to create summary table: {e}")
-            ui.label(f"Error creating fusion summary: {str(e)}").classes("text-red-600")
+            ui.label(f"Error creating fusion summary: {str(e)}").classes("robin-text-error")
             return None
 
 
@@ -2246,7 +2210,7 @@ def _make_fusion_groups_table(container: Any, data: Dict[str, Any]) -> Any:
 
     if not validated_groups or len(validated_groups) == 0:
         with container:
-            ui.label("No validated fusion groups found").classes("text-gray-600")
+            ui.label("No validated fusion groups found").classes("robin-text-muted")
         return None
 
     with container:
@@ -2279,7 +2243,7 @@ def _make_fusion_groups_table(container: Any, data: Dict[str, Any]) -> Any:
                 })
 
             if not rows:
-                ui.label("No valid fusion groups found").classes("text-gray-600")
+                ui.label("No valid fusion groups found").classes("robin-text-muted")
                 return None
 
             # Sort by gene count (descending), then by gene names
@@ -2309,13 +2273,13 @@ def _make_fusion_groups_table(container: Any, data: Dict[str, Any]) -> Any:
             # Add summary information
             total_groups = len(rows)
             multi_gene_groups = sum(1 for r in rows if r["gene_count"] > 2)
-            ui.label(f"Total groups: {total_groups} | Multi-gene groups (>2): {multi_gene_groups}").classes("text-xs text-gray-500 mt-1")
+            ui.label(f"Total groups: {total_groups} | Multi-gene groups (>2): {multi_gene_groups}").classes("text-xs robin-text-muted mt-1")
 
             return table
 
         except Exception as e:
             logging.exception(f"[Fusion] Failed to create fusion groups table: {e}")
-            ui.label(f"Error creating fusion groups table: {str(e)}").classes("text-red-600")
+            ui.label(f"Error creating fusion groups table: {str(e)}").classes("robin-text-error")
             return None
 
 
@@ -2323,7 +2287,7 @@ def _make_fusion_reads_table(container: Any, reads_df: pd.DataFrame, gene_pair: 
     """Create a table showing reads and specific locations for a selected gene pair."""
     if reads_df is None or reads_df.empty:
         with container:
-            ui.label("No reads found for selected gene pair").classes("text-gray-600")
+            ui.label("No reads found for selected gene pair").classes("robin-text-muted")
         return None
 
     with container:
@@ -2342,7 +2306,7 @@ def _make_fusion_reads_table(container: Any, reads_df: pd.DataFrame, gene_pair: 
             logging.info(f"[Fusion] Reads table - sample data: {filtered_reads.head(2).to_dict('records')}")
 
         if filtered_reads.empty:
-            ui.label("No reads found for selected gene pair").classes("text-gray-600")
+            ui.label("No reads found for selected gene pair").classes("robin-text-muted")
             return None
 
         # Select and rename relevant columns for the reads table
@@ -2361,7 +2325,7 @@ def _make_fusion_reads_table(container: Any, reads_df: pd.DataFrame, gene_pair: 
             logging.warning(f"[Fusion] No expected columns found, using all available columns: {list(filtered_reads.columns)}")
             available_columns = list(filtered_reads.columns)
             if not available_columns:
-                ui.label("No columns found in fusion data").classes("text-gray-600")
+                ui.label("No columns found in fusion data").classes("robin-text-muted")
                 return None
 
         reads_subset = filtered_reads[available_columns].copy()
@@ -2422,9 +2386,9 @@ def _make_fusion_reads_table(container: Any, reads_df: pd.DataFrame, gene_pair: 
         total_reads = len(reads_subset)
         if "Read ID" in reads_subset.columns:
             unique_reads = len(reads_subset["Read ID"].unique())
-            ui.label(f"Total reads: {total_reads} | Unique reads: {unique_reads}").classes("text-xs text-gray-500 mt-1")
+            ui.label(f"Total reads: {total_reads} | Unique reads: {unique_reads}").classes("text-xs robin-text-muted mt-1")
         else:
-            ui.label(f"Total reads: {total_reads}").classes("text-xs text-gray-500 mt-1")
+            ui.label(f"Total reads: {total_reads}").classes("text-xs robin-text-muted mt-1")
 
         return table
 
@@ -2472,7 +2436,7 @@ def _plot_gene_group(
 
         if subset.empty:
             with container:
-                ui.label("No reads for selected gene group").classes("text-gray-600")
+                ui.label("No reads for selected gene group").classes("robin-text-muted")
             return
 
         # Clear container and create advanced visualization
@@ -2514,7 +2478,7 @@ def _plot_gene_group(
         logging.exception(f"[Fusion] Failed to plot gene group {gene_group}: {e}")
         # Fallback to text display
         with container:
-            ui.label(f"Failed to plot gene group: {str(e)}").classes("text-red-600")
+            ui.label(f"Failed to plot gene group: {str(e)}").classes("robin-text-error")
 
 
 def _create_advanced_fusion_plot(
@@ -3587,14 +3551,14 @@ def add_fusion_section(launcher: Any, sample_dir: Path) -> None:
 
                     # Show status messages
                     with state["target"]["summary_table_container"].classes("w-full"):
-                        ui.label("No fusion data available").classes("text-gray-600")
+                        ui.label("No fusion data available").classes("robin-text-muted")
                     with state["target"]["groups_table_container"].classes("w-full"):
-                        ui.label("No validated fusion groups found").classes("text-gray-600")
+                        ui.label("No validated fusion groups found").classes("robin-text-muted")
                     with state["target"]["table_container"].classes("w-full"):
-                        ui.label("No fusion candidates found yet").classes("text-gray-600")
+                        ui.label("No fusion candidates found yet").classes("robin-text-muted")
                     with state["target"]["status_container"].classes("w-full"):
-                        ui.label("Target panel fusion analysis not available").classes("text-gray-600 text-sm")
-                        ui.label("(Fusion data file not found or could not be loaded)").classes("text-gray-500 text-xs")
+                        ui.label("Target panel fusion analysis not available").classes("robin-text-muted text-sm")
+                        ui.label("(Fusion data file not found or could not be loaded)").classes("robin-text-muted text-xs")
 
             # Always update summary and table when file changes
             elif t is not None and target_mtime != state["target"].get("mtime"):
@@ -3676,8 +3640,8 @@ def add_fusion_section(launcher: Any, sample_dir: Path) -> None:
                 else:
                     # Show status message when target panel fusion data is not available
                     with state["target"]["status_container"].classes("w-full"):
-                        ui.label("Target panel fusion analysis not available").classes("text-gray-600 text-sm")
-                        ui.label("(No validated fusion pairs found in target panel)").classes("text-gray-500 text-xs")
+                        ui.label("Target panel fusion analysis not available").classes("robin-text-muted text-sm")
+                        ui.label("(No validated fusion pairs found in target panel)").classes("robin-text-muted text-xs")
 
                 # Restore selected gene pair if it exists (for both cases above)
                 if state["target"]["selected_gene_pair"] and state["target"]["dropdown"]:
@@ -3720,8 +3684,8 @@ def add_fusion_section(launcher: Any, sample_dir: Path) -> None:
                 else:
                     # Show status message when target panel fusion data is not available
                     with state["target"]["status_container"].classes("w-full"):
-                        ui.label("Target panel fusion analysis not available").classes("text-gray-600 text-sm")
-                        ui.label("(No validated fusion pairs found in target panel)").classes("text-gray-500 text-xs")
+                        ui.label("Target panel fusion analysis not available").classes("robin-text-muted text-sm")
+                        ui.label("(No validated fusion pairs found in target panel)").classes("robin-text-muted text-xs")
 
                 # Restore selected gene pair if it exists (for both cases above)
                 if state["target"]["selected_gene_pair"] and state["target"]["dropdown"]:
@@ -3814,8 +3778,8 @@ def add_fusion_section(launcher: Any, sample_dir: Path) -> None:
                 else:
                     # Show status message when genome-wide data is not available
                     with state["genome"]["status_container"].classes("w-full"):
-                        ui.label("Genome-wide fusion analysis not available").classes("text-gray-600 text-sm")
-                        ui.label("(Requires supplementary reads in BAM file)").classes("text-gray-500 text-xs")
+                        ui.label("Genome-wide fusion analysis not available").classes("robin-text-muted text-sm")
+                        ui.label("(Requires supplementary reads in BAM file)").classes("robin-text-muted text-xs")
 
                 # Restore selected gene pair if it exists (for both cases above)
                 if state["genome"]["selected_gene_pair"] and state["genome"]["dropdown"]:
@@ -3858,8 +3822,8 @@ def add_fusion_section(launcher: Any, sample_dir: Path) -> None:
                 else:
                     # Show status message when genome-wide data is not available
                     with state["genome"]["status_container"].classes("w-full"):
-                        ui.label("Genome-wide fusion analysis not available").classes("text-gray-600 text-sm")
-                        ui.label("(Requires supplementary reads in BAM file)").classes("text-gray-500 text-xs")
+                        ui.label("Genome-wide fusion analysis not available").classes("robin-text-muted text-sm")
+                        ui.label("(Requires supplementary reads in BAM file)").classes("robin-text-muted text-xs")
 
                 # Restore selected gene pair if it exists (for both cases above)
                 if state["genome"]["selected_gene_pair"] and state["genome"]["dropdown"]:
@@ -3889,8 +3853,8 @@ def add_fusion_section(launcher: Any, sample_dir: Path) -> None:
                     state["master_bed"]["table_container"].clear()
                     state["master_bed"]["status_container"].clear()
                     with state["master_bed"]["status_container"].classes("w-full"):
-                        ui.label("Master BED table display has been deprecated").classes("text-gray-500 text-sm")
-                        ui.label("(Data is still processed and used for BED generation)").classes("text-gray-400 text-xs")
+                        ui.label("Master BED table display has been deprecated").classes("robin-text-muted text-sm")
+                        ui.label("(Data is still processed and used for BED generation)").classes("robin-text-muted text-xs")
                 except Exception:
                     pass
         except Exception as e:

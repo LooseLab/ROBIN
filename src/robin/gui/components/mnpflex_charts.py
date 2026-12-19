@@ -8,6 +8,7 @@ import zlib
 
 from robin.analysis.mnpflex_history import LEVELS, chart_options, valid_score
 from robin.gui.components import classification as style
+from robin.gui.chart_theme import chart_palette
 
 
 def display_label(label: str) -> str:
@@ -60,16 +61,17 @@ def classifier_chart_options(records: list[dict], level: str, *, dark=False) -> 
     title = f"MNP-Flex {dict(LEVELS)[level]}"
     ranked = ranking(records, level)
     palette = style._CLASS_TUMOUR_PALETTE_DARK if dark else style._CLASS_TUMOUR_PALETTE_LIGHT
-    text = "#cbd5e1" if dark else "#1e293b"
-    heading = "#f1f5f9" if dark else "#0f172a"
-    axis = "#64748b" if dark else "#94a3b8"
+    chrome = chart_palette(dark)
+    text = chrome["axis"]
+    heading = chrome["title"]
+    axis = chrome["axis_line"]
 
     def color(label):
         return palette[(zlib.adler32(label.encode("utf-8", errors="replace")) & 0xFFFFFFFF) % len(palette)]
 
-    tooltip = {"trigger": "axis", "backgroundColor": style._TOOLTIP_DARK_BG,
-               "borderColor": style._TOOLTIP_DARK_BORDER, "borderWidth": 1,
-               "textStyle": {"color": style._TOOLTIP_DARK_TEXT}}
+    tooltip = {"trigger": "axis", "backgroundColor": chrome["tooltip_bg"],
+               "borderColor": chrome["tooltip_border"], "borderWidth": 1,
+               "textStyle": {"color": chrome["tooltip_text"]}}
     bar = {
         "backgroundColor": "transparent", "animation": False,
         "title": {"text": f"{title} (Top classes)", "left": "center", "top": 8,
@@ -88,8 +90,8 @@ def classifier_chart_options(records: list[dict], level: str, *, dark=False) -> 
                     "barMaxWidth": style._BAR_WIDTH_PX + 10,
                     "itemStyle": {"borderRadius": style._BAR_RADIUS},
                     "label": {"show": True, "position": "right", "formatter": "{c}", "color": text},
-                    "data": [{"value": round(score, 4), "itemStyle": {"color": color(name)}}
-                             for name, score in ranked]}],
+                    "data": [{"value": round(score, 4), "itemStyle": {"color": chrome["positive"] if index == 0 else color(name)}}
+                             for index, (name, score) in enumerate(ranked)]}],
         "media": [{"query": {"maxWidth": 420}, "option": {
             "yAxis": {"axisLabel": {"fontSize": 10}},
             "title": {"textStyle": {"fontSize": 12}},
@@ -109,7 +111,7 @@ def classifier_chart_options(records: list[dict], level: str, *, dark=False) -> 
     ts["xAxis"] = {"type": "time", "splitNumber": 4, "axisLabel": {"hideOverlap": True, "color": text}}
     ts["yAxis"] = {"type": "value", "min": 0, "max": 1,
                    "axisLabel": {"formatter": "{value}", "color": text},
-                   "splitLine": {"lineStyle": {"type": "dashed", "color": axis}}}
+                   "splitLine": {"lineStyle": {"type": "dashed", "color": chrome["split"]}}}
     ts.pop("dataZoom", None)
     # Keep legends below the plot at every width, including narrow panels.
     ts["media"] = [{"query": {"maxWidth": 420}, "option": {
@@ -120,7 +122,7 @@ def classifier_chart_options(records: list[dict], level: str, *, dark=False) -> 
     for series in ts["series"]:
         name = series["name"]
         leading = name == leader
-        hue = style._BRAND_GREEN_NEON if leading else color(name)
+        hue = chrome["positive"] if leading else color(name)
         series.update({"color": hue, "smooth": True, "symbol": "circle", "showSymbol": len(records) == 1 or level != "molecular_subclass",
                        "z": 10 if leading else 3,
                        "itemStyle": {"color": hue},

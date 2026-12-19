@@ -238,9 +238,9 @@ def register_theme_sync_callback(
         stop_timer(state.get("timer"))
 
     try:
-        # Use app.timer so theme sync survives container clears without the
-        # "parent slot has been deleted" race that ui.timer hits.
-        state["timer"] = app.timer(interval_s, _invoke, active=True)
+        # Run in the owning client context so callbacks read its theme
+        # preference and can update the appropriate UI elements.
+        state["timer"] = client_timer(interval_s, _invoke, active=True, immediate=False)
     except Exception:
         state["timer"] = None
 
@@ -420,6 +420,24 @@ def get_version_from_github():
     return remote_version_str
 
 
+def _register_table_theme(table: Any) -> None:
+    last_dark = None
+
+    def sync() -> None:
+        nonlocal last_dark
+        dark = get_user_dark_mode(default=False)
+        if last_dark == dark:
+            return
+        if dark:
+            table.props(add="dark")
+        else:
+            table.props(remove="dark")
+        table.update()
+        last_dark = dark
+
+    register_theme_sync_callback(sync, element=table, interval_s=0.5, immediate=True)
+
+
 def styled_table(*, columns, rows=None, pagination=20, class_size="table-xs", **kwargs):
     """Create a NiceGUI table with Material Design 3 styling and compact layout.
 
@@ -433,17 +451,6 @@ def styled_table(*, columns, rows=None, pagination=20, class_size="table-xs", **
     Returns:
         Tuple of (container, table) where container is the overflow wrapper column and table is the ui.table instance.
     """
-    # Add CSS to hide pagination for tables with no-pagination class (only once)
-    if not hasattr(styled_table, '_pagination_css_added'):
-        ui.add_head_html("""
-            <style>
-                .no-pagination .q-table__bottom {
-                    display: none !important;
-                }
-            </style>
-        """)
-        styled_table._pagination_css_added = True
-
     # Outer container with M3 styling and mobile touch scrolling support
     container_classes = "w-full overflow-x-auto compact-table elevation-1 rounded-lg"
     if pagination == 0 or pagination is None:
@@ -472,31 +479,7 @@ def styled_table(*, columns, rows=None, pagination=20, class_size="table-xs", **
                 table.props("dense flat wrap-cells")
         except Exception:
             pass
-        _last_table_dark_sig: List[Optional[bool]] = [None]
-
-        def _sync_table_theme(force: bool = False) -> None:
-            dark = get_user_dark_mode(default=False)
-            if not force and _last_table_dark_sig[0] == dark:
-                return
-            _last_table_dark_sig[0] = dark
-            try:
-                if dark:
-                    table.props(add="dark")
-                else:
-                    table.props(remove="dark")
-            except Exception:
-                pass
-            try:
-                table.update()
-            except Exception:
-                pass
-
-        register_theme_sync_callback(
-            _sync_table_theme,
-            element=table,
-            interval_s=0.5,
-            immediate=True,
-        )
+        _register_table_theme(table)
     return container, table
 
 
@@ -658,31 +641,7 @@ def styled_server_paged_table(
         # Do not quote the list. NiceGUI 4 parses quoted values as strings;
         # Quasar's QTable expects rows-per-page-options to be an array.
         table.props(f"dense flat wrap-cells rows-per-page-options={opt_str}")
-        _last_table_dark_sig: List[Optional[bool]] = [None]
-
-        def _sync_table_theme(force: bool = False) -> None:
-            dark = get_user_dark_mode(default=False)
-            if not force and _last_table_dark_sig[0] == dark:
-                return
-            _last_table_dark_sig[0] = dark
-            try:
-                if dark:
-                    table.props(add="dark")
-                else:
-                    table.props(remove="dark")
-            except Exception:
-                pass
-            try:
-                table.update()
-            except Exception:
-                pass
-
-        register_theme_sync_callback(
-            _sync_table_theme,
-            element=table,
-            interval_s=0.5,
-            immediate=True,
-        )
+        _register_table_theme(table)
     return container, table
 
 
@@ -983,7 +942,7 @@ def frame(
             secondary="#FDE311",
             accent="#FDE311",
             dark="#000000",
-            positive="#FDE311",
+            positive="#16A34A",
         )
     else:
         ui.colors(primary="#16A34A")

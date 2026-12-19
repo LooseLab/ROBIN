@@ -126,11 +126,11 @@ def build_sample_lifecycle_panel(launcher: "GUILauncher") -> None:
             work_dir = (launcher.monitored_directory or "").strip()
             if work_dir:
                 ui.label(f"Work directory: {work_dir}").classes(
-                    "text-xs font-mono break-all text-slate-600 dark:text-slate-400"
+                    "text-xs font-mono break-all robin-text-muted"
                 )
             else:
                 ui.label("Work directory is not configured.").classes(
-                    "text-sm text-amber-700 dark:text-amber-300"
+                    "text-sm robin-text-warning"
                 )
 
             with ui.row().classes("w-full items-end gap-2 flex-wrap"):
@@ -240,10 +240,10 @@ def build_sample_lifecycle_panel(launcher: "GUILauncher") -> None:
                 "robin-dialog-surface p-4 md:p-5 min-w-[18rem] max-w-md"
             ):
                 confirm_title = ui.label("").classes(
-                    "text-headline-small text-slate-900 dark:text-slate-50"
+                    "text-headline-small robin-text"
                 )
                 confirm_body = ui.label("").classes(
-                    "text-body-medium text-slate-600 dark:text-slate-400"
+                    "text-body-medium robin-text-muted"
                 )
                 confirm_typed = ui.input(
                     label="Type the library ID to confirm",

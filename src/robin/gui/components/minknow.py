@@ -74,7 +74,7 @@ _ACTIONS_SLOT = """
       icon="stop"
       @click="$parent.$emit('stop-run', props.row.position)"
     />
-    <span v-if="!props.row.can_watch && !props.row.can_stop" class="text-xs text-slate-500">
+    <span v-if="!props.row.can_watch && !props.row.can_stop" class="text-xs robin-text-muted">
       No active run
     </span>
   </div>
@@ -279,7 +279,7 @@ def add_minknow_sequencer_section(
                 ui.label(
                     f"Defaults from {Path(state['workflow_toml']).name} — "
                     "edit below for this session only (does not change the TOML file)."
-                ).classes("text-xs text-slate-500 w-full")
+                ).classes("text-xs robin-text-muted w-full")
 
             manual_controls = ui.row().classes("w-full gap-2 flex-wrap items-end")
             with manual_controls:
@@ -345,7 +345,7 @@ def add_minknow_sequencer_section(
                             "Choose the flow cell position for this run. Connected "
                             "positions appear as buttons when the monitor is active; "
                             "otherwise type a name or click a row in the table below."
-                        ).classes("text-xs text-slate-500 w-full")
+                        ).classes("text-xs robin-text-muted w-full")
 
                         position_picker_row = ui.row().classes(
                             "w-full gap-2 flex-wrap items-center"
@@ -366,7 +366,7 @@ def add_minknow_sequencer_section(
                                         "Configure sequencing in workflow TOML "
                                         "([minknow] section) or set host and preset "
                                         "path below."
-                                    ).classes("text-xs text-slate-500")
+                                    ).classes("text-xs robin-text-muted")
                                     preset_input = ui.input(
                                         "Preset TOML",
                                         value=state.get("workflow_toml") or "",
@@ -425,13 +425,13 @@ def add_minknow_sequencer_section(
                                         )
 
                                 reference_label = ui.label("").classes(
-                                    "text-xs text-slate-500 w-full break-all"
+                                    "text-xs robin-text-muted w-full break-all"
                                 )
                                 bed_label = ui.label("").classes(
-                                    "text-xs text-slate-500 w-full break-all"
+                                    "text-xs robin-text-muted w-full break-all"
                                 )
                                 experiment_group_hint = ui.label("").classes(
-                                    "text-xs text-slate-500 w-full"
+                                    "text-xs robin-text-muted w-full"
                                 )
 
                         sample_id_input = ui.input(
@@ -451,7 +451,7 @@ def add_minknow_sequencer_section(
                                 "links it when this run is detected. Date of birth is "
                                 "required when storing encrypted fields."
                             ).classes(
-                                "text-xs text-slate-600 dark:text-slate-400 w-full mb-2"
+                                "text-xs robin-text-muted w-full mb-2"
                             )
 
                             id_mode = ui.toggle(
@@ -557,7 +557,7 @@ def add_minknow_sequencer_section(
                             icon="play_arrow",
                         ).props("color=primary dense no-caps")
                         start_busy_hint = ui.label("").classes(
-                            "text-xs text-amber-700 dark:text-amber-300"
+                            "text-xs robin-text-warning"
                         )
 
                         start_controls.update(
@@ -753,7 +753,7 @@ def add_minknow_sequencer_section(
                 "text-xs workflow-monitor-meta w-full"
             )
             warning_label = ui.label("").classes(
-                "text-xs text-amber-700 dark:text-amber-300 w-full"
+                "text-xs robin-text-warning w-full"
             )
 
             table_container = ui.column().classes("w-full min-w-0")
@@ -802,7 +802,7 @@ def add_minknow_sequencer_section(
                         pass
 
             error_label = ui.label("").classes(
-                "text-sm text-red-600 dark:text-red-400 w-full"
+                "text-sm robin-text-error w-full"
             )
 
     with ui.dialog() as start_dialog, ui.card().classes("min-w-[20rem]"):
@@ -819,7 +819,7 @@ def add_minknow_sequencer_section(
             ui.icon("warning", color="warning").classes("text-2xl")
             ui.label("Remotely stop sequencing run?").classes("text-lg font-medium")
         stop_confirm_text = ui.label("").classes(
-            "text-sm whitespace-pre-wrap text-slate-700 dark:text-slate-300"
+            "text-sm whitespace-pre-wrap robin-text-muted"
         )
         with ui.row().classes("w-full justify-end gap-2 mt-2"):
             ui.button("Cancel", on_click=stop_dialog.close).props("flat")

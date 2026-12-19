@@ -14,6 +14,7 @@ try:
 except ImportError:  # pragma: no cover
     ui = None
 
+from robin.gui.chart_theme import apply_matplotlib_theme
 from robin.gui.theme import (
     styled_table,
     register_theme_sync_callback,
@@ -29,46 +30,8 @@ def _is_dark_mode() -> bool:
 
 
 def _apply_mgmt_figure_theme(fig: Any, dark: bool) -> None:
-    """Adjust matplotlib locus figure for light vs dark UI (design.md §6). Methylartist is theme-agnostic."""
-    if fig is None:
-        return
-    # Light: clinical white surface; dark: slate-950 / midnight analysis strip
-    if dark:
-        bg = "#0f172a"
-        fg = "#e2e8f0"
-        fg_muted = "#94a3b8"
-    else:
-        bg = "#ffffff"
-        fg = "#0f172a"
-        fg_muted = "#475569"
-    try:
-        fig.patch.set_facecolor(bg)
-        for ax in fig.get_axes():
-            try:
-                ax.set_facecolor(bg)
-                ax.tick_params(colors=fg_muted)
-                ax.xaxis.label.set_color(fg_muted)
-                ax.yaxis.label.set_color(fg_muted)
-                ax.title.set_color(fg)
-                for spine in ax.spines.values():
-                    spine.set_color(fg_muted)
-                leg = ax.get_legend()
-                if leg is not None:
-                    fr = leg.get_frame()
-                    if fr is not None:
-                        fr.set_facecolor(bg)
-                        fr.set_edgecolor(fg_muted)
-                    for t in leg.get_texts():
-                        t.set_color(fg)
-            except Exception:
-                continue
-        for txt in getattr(fig, "texts", []) or []:
-            try:
-                txt.set_color(fg)
-            except Exception:
-                pass
-    except Exception:
-        pass
+    """Apply the shared scientific figure theme to this GUI figure."""
+    apply_matplotlib_theme(fig, dark)
 
 
 def _mgmt_meth_tier(average: float) -> str:

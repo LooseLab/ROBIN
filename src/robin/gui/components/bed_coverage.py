@@ -9,6 +9,7 @@ from datetime import datetime
 import threading
 import queue
 
+from robin.gui.chart_theme import chart_palette
 from robin.gui.theme import get_user_dark_mode, client_timer, stop_timer
 
 try:
@@ -26,23 +27,7 @@ def _is_dark_mode() -> bool:
 
 def _bed_cov_echart_palette(dark: bool) -> Dict[str, str]:
     """Axis, title, legend, tooltip for BED coverage ECharts (design.md §5, §6)."""
-    if dark:
-        return {
-            "text": "#e2e8f0",
-            "muted": "#94a3b8",
-            "axis_line": "#64748b",
-            "split": "rgba(148, 163, 184, 0.38)",
-            "tooltip_bg": "rgba(15, 23, 42, 0.96)",
-            "tooltip_border": "#334155",
-        }
-    return {
-        "text": "#0f172a",
-        "muted": "#475569",
-        "axis_line": "#94a3b8",
-        "split": "rgba(71, 85, 105, 0.33)",
-        "tooltip_bg": "rgba(255, 255, 255, 0.98)",
-        "tooltip_border": "#e2e8f0",
-    }
+    return chart_palette(dark)
 
 
 def _apply_bed_cov_echart_chrome(echart: Any, dark: bool) -> None:
@@ -61,7 +46,7 @@ def _apply_bed_cov_echart_chrome(echart: Any, dark: bool) -> None:
             **(o.get("tooltip") or {}),
             "backgroundColor": p["tooltip_bg"],
             "borderColor": p["tooltip_border"],
-            "textStyle": {"color": p["text"]},
+            "textStyle": {**((o.get("tooltip") or {}).get("textStyle") or {}), "color": p["tooltip_text"]},
         }
         leg = o.get("legend")
         if isinstance(leg, dict):
@@ -307,7 +292,7 @@ def add_bed_coverage_section(launcher: Any, sample_dir: Path) -> None:
                 state["status_container"].classes("w-full mt-2", replace="hidden")
                 with state["status_container"]:
                     ui.label(f"Error loading coverage data: {str(e)}").classes(
-                        "text-red-600"
+                        "robin-text-error"
                     )
             if state["bed_summary"]:
                 state["bed_summary"].text = "Error loading visualization"

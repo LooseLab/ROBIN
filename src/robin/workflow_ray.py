@@ -49,6 +49,9 @@ from collections import deque, defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple, Callable
 import inspect
+import sys
+from functools import lru_cache
+from importlib import import_module
 from pathlib import Path
 import itertools
 from contextlib import nullcontext
@@ -168,117 +171,45 @@ def _load_gui_hooks() -> None:
     configure_gui_update_sender(send_gui_update)
 
 
-# Import handlers
-try:
-    from robin.analysis.bam_preprocessor import (
-        bam_preprocessing_handler as _preprocessing_handler,
-    )
-except Exception:
-    _preprocessing_handler = None
+# Analysis handlers are imported in the worker that actually runs the job.
+# Pool/coordinator actors and the driver do not need the heavyweight analysis
+# dependency graph just to build the workflow.
+_HANDLER_SPECS = {
+    "preprocessing": ("bam_preprocessor", "bam_preprocessing_handler"),
+    "bed_conversion": ("bed_conversion", "bed_conversion_handler"),
+    "mgmt": ("mgmt_analysis", "mgmt_handler"),
+    "cnv": ("cnv_analysis", "cnv_handler"),
+    "target": ("target_analysis", "target_handler"),
+    "igv_bam": ("target_analysis", "igv_bam_handler"),
+    "snp_analysis": ("target_analysis", "snp_analysis_handler"),
+    "target_bam_finalize": ("target_analysis", "target_bam_finalize_handler"),
+    "fusion": ("fusion_analysis", "fusion_handler"),
+    "sturgeon": ("sturgeon_analysis", "sturgeon_handler"),
+    "sturgeon_v2": ("sturgeon_v2_analysis", "sturgeon_v2_handler"),
+    "nanodx": ("nanodx_analysis", "nanodx_handler"),
+    "pannanodx": ("nanodx_analysis", "pannanodx_handler"),
+    "random_forest": ("random_forest_analysis", "random_forest_handler"),
+    "marlin": ("marlin_analysis", "marlin_handler"),
+    "lamprey": ("lamprey_analysis", "lamprey_handler"),
+    "tucan": ("tucan_analysis", "tucan_handler"),
+    "mnpflex": ("mnpflex_analysis", "mnpflex_handler"),
+    "itd": ("itd_analysis", "itd_handler"),
+}
 
-try:
-    from robin.analysis.bed_conversion import (
-        bed_conversion_handler as _bed_conversion_handler,
-    )
-except Exception:
-    _bed_conversion_handler = None
 
-try:
-    from robin.analysis.mgmt_analysis import mgmt_handler as _mgmt_handler
-except Exception:
-    _mgmt_handler = None
+@lru_cache(maxsize=None)
+def _load_analysis_handler(job_type: str) -> Optional[Callable]:
+    """Resolve and cache a handler in the current worker process."""
+    spec = _HANDLER_SPECS.get(job_type)
+    if spec is None:
+        return None
+    module_name, handler_name = spec
+    try:
+        return getattr(import_module(f"robin.analysis.{module_name}"), handler_name)
+    except Exception as exc:
+        _HANDLER_IMPORT_ERRORS[job_type] = str(exc)
+        return None
 
-try:
-    from robin.analysis.cnv_analysis import (
-        cnv_handler as _cnv_handler,
-        clear_sample_cache,
-        get_sample_cache_stats,
-        cleanup_sample_cache_on_completion,
-    )
-except Exception as exc:
-    _cnv_handler = None
-    clear_sample_cache = None
-    get_sample_cache_stats = None
-    cleanup_sample_cache_on_completion = None
-    _HANDLER_IMPORT_ERRORS["cnv"] = str(exc)
-
-try:
-    from robin.analysis.target_analysis import (
-        target_handler as _target_handler,
-        igv_bam_handler as _igv_bam_handler,
-        snp_analysis_handler as _snp_analysis_handler,
-        target_bam_finalize_handler as _target_bam_finalize_handler,
-    )
-except Exception:
-    _target_handler = None
-    _igv_bam_handler = None
-    _snp_analysis_handler = None
-    _target_bam_finalize_handler = None
-
-try:
-    from robin.analysis.fusion_analysis import fusion_handler as _fusion_handler
-except Exception as exc:
-    _fusion_handler = None
-    _HANDLER_IMPORT_ERRORS["fusion"] = str(exc)
-
-try:
-    from robin.analysis.sturgeon_analysis import (
-        sturgeon_handler as _sturgeon_handler,
-    )
-except Exception:
-    _sturgeon_handler = None
-
-try:
-    from robin.analysis.sturgeon_v2_analysis import (
-        sturgeon_v2_handler as _sturgeon_v2_handler,
-    )
-except Exception:
-    _sturgeon_v2_handler = None
-
-try:
-    from robin.analysis.nanodx_analysis import nanodx_handler as _nanodx_handler
-except Exception:
-    _nanodx_handler = None
-
-try:
-    from robin.analysis.nanodx_analysis import (
-        pannanodx_handler as _pannanodx_handler,
-    )
-except Exception:
-    _pannanodx_handler = None
-
-try:
-    from robin.analysis.random_forest_analysis import (
-        random_forest_handler as _random_forest_handler,
-    )
-except Exception:
-    _random_forest_handler = None
-
-try:
-    from robin.analysis.marlin_analysis import marlin_handler as _marlin_handler
-except Exception:
-    _marlin_handler = None
-
-try:
-    from robin.analysis.lamprey_analysis import lamprey_handler as _lamprey_handler
-except Exception:
-    _lamprey_handler = None
-
-try:
-    from robin.analysis.tucan_analysis import tucan_handler as _tucan_handler
-except Exception:
-    _tucan_handler = None
-
-try:
-    from robin.analysis.mnpflex_analysis import mnpflex_handler as _mnpflex_handler
-except Exception:
-    _mnpflex_handler = None
-
-try:
-    from robin.analysis.itd_analysis import itd_handler as _itd_handler
-except Exception as exc:
-    _itd_handler = None
-    _HANDLER_IMPORT_ERRORS["itd"] = str(exc)
 
 # Optional logging helper
 try:
@@ -1029,7 +960,16 @@ def _kill_stale_robin_actors() -> None:
         return
     if not ray.is_initialized():
         return
+    try:
+        # A lookup of a missing name can wait for Ray's actor-registration
+        # timeout. List the current namespace once and only look up real actors.
+        registered_names = set(ray.util.list_named_actors())
+    except Exception:
+        # Preserve cleanup on versions or clusters where listing is unavailable.
+        registered_names = set(_ROBIN_NAMED_ACTORS)
     for name in _ROBIN_NAMED_ACTORS:
+        if name not in registered_names:
+            continue
         try:
             ray.kill(ray.get_actor(name))
         except Exception:
@@ -1214,7 +1154,12 @@ def _wrap_real_handler(
         except Exception:
             pass
         try:
-            if py_handler is None:
+            handler = (
+                py_handler
+                if py_handler is not None
+                else _load_analysis_handler(job_type)
+            )
+            if handler is None:
                 import_reason = _HANDLER_IMPORT_ERRORS.get(job_type)
                 if import_reason:
                     raise RuntimeError(
@@ -1243,7 +1188,7 @@ def _wrap_real_handler(
                 except Exception:
                     pass
             try:
-                sig = inspect.signature(py_handler)
+                sig = inspect.signature(handler)
                 # Check if handler accepts reference parameter
                 accepts_reference = "reference" in sig.parameters
                 accepts_target_panel = "target_panel" in sig.parameters
@@ -1268,7 +1213,7 @@ def _wrap_real_handler(
                         and accepts_target_panel
                         and job_type in ["fusion", "target", "cnv", "itd"]
                     ):
-                        py_handler(
+                        handler(
                             job,
                             work_dir=work_dir,
                             reference=reference,
@@ -1279,32 +1224,32 @@ def _wrap_real_handler(
                         and reference
                         and job_type in ["mgmt", "target"]
                     ):
-                        py_handler(job, work_dir=work_dir, reference=reference)
+                        handler(job, work_dir=work_dir, reference=reference)
                     elif accepts_target_panel and job_type in [
                         "fusion",
                         "target",
                         "cnv",
                         "itd",
                     ]:
-                        py_handler(job, work_dir=work_dir, target_panel=target_panel)
+                        handler(job, work_dir=work_dir, target_panel=target_panel)
                     else:
-                        py_handler(job, work_dir=work_dir)
+                        handler(job, work_dir=work_dir)
                 elif (
                     accepts_reference
                     and reference
                     and accepts_target_panel
                     and job_type in ["fusion", "target", "cnv", "itd"]
                 ):
-                    py_handler(job, reference=reference, target_panel=target_panel)
+                    handler(job, reference=reference, target_panel=target_panel)
                 elif accepts_reference and reference and job_type in ["mgmt", "target"]:
-                    py_handler(job, reference=reference)
+                    handler(job, reference=reference)
                 elif accepts_target_panel and job_type in ["fusion", "target", "cnv", "itd"]:
-                    py_handler(job, target_panel=target_panel)
+                    handler(job, target_panel=target_panel)
                 else:
-                    py_handler(job)
+                    handler(job)
             except Exception:
                 # Fallback to legacy call
-                py_handler(job)
+                handler(job)
             # Log completion or skip based on handler-set context
             skipped = False
             try:
@@ -1442,33 +1387,23 @@ def process_single_file_in_batch(
 # Build remote versions with no fixed options; Pool will apply .options(**RESOURCE_HINTS[job_type])
 
 
-# Real wrappers
-preprocessing_handler_remote = ray.remote(
-    _wrap_real_handler(_preprocessing_handler, "preprocessing")
-)
-bed_conversion_handler_remote = ray.remote(
-    _wrap_real_handler(_bed_conversion_handler, "bed_conversion")
-)
-mgmt_handler_remote = ray.remote(_wrap_real_handler(_mgmt_handler, "mgmt"))
-cnv_handler_remote = ray.remote(_wrap_real_handler(_cnv_handler, "cnv"))
-target_handler_remote = ray.remote(_wrap_real_handler(_target_handler, "target"))
-fusion_handler_remote = ray.remote(_wrap_real_handler(_fusion_handler, "fusion"))
-itd_handler_remote = ray.remote(_wrap_real_handler(_itd_handler, "itd"))
-sturgeon_handler_remote = ray.remote(_wrap_real_handler(_sturgeon_handler, "sturgeon"))
-sturgeon_v2_handler_remote = ray.remote(
-    _wrap_real_handler(_sturgeon_v2_handler, "sturgeon_v2")
-)
-nanodx_handler_remote = ray.remote(_wrap_real_handler(_nanodx_handler, "nanodx"))
-pannanodx_handler_remote = ray.remote(
-    _wrap_real_handler(_pannanodx_handler, "pannanodx")
-)
-random_forest_handler_remote = ray.remote(
-    _wrap_real_handler(_random_forest_handler, "random_forest")
-)
-marlin_handler_remote = ray.remote(_wrap_real_handler(_marlin_handler, "marlin"))
-lamprey_handler_remote = ray.remote(_wrap_real_handler(_lamprey_handler, "lamprey"))
-tucan_handler_remote = ray.remote(_wrap_real_handler(_tucan_handler, "tucan"))
-mnpflex_handler_remote = ray.remote(_wrap_real_handler(_mnpflex_handler, "mnpflex"))
+# Real wrappers resolve the analysis implementation only inside the task.
+preprocessing_handler_remote = ray.remote(_wrap_real_handler(None, "preprocessing"))
+bed_conversion_handler_remote = ray.remote(_wrap_real_handler(None, "bed_conversion"))
+mgmt_handler_remote = ray.remote(_wrap_real_handler(None, "mgmt"))
+cnv_handler_remote = ray.remote(_wrap_real_handler(None, "cnv"))
+target_handler_remote = ray.remote(_wrap_real_handler(None, "target"))
+fusion_handler_remote = ray.remote(_wrap_real_handler(None, "fusion"))
+itd_handler_remote = ray.remote(_wrap_real_handler(None, "itd"))
+sturgeon_handler_remote = ray.remote(_wrap_real_handler(None, "sturgeon"))
+sturgeon_v2_handler_remote = ray.remote(_wrap_real_handler(None, "sturgeon_v2"))
+nanodx_handler_remote = ray.remote(_wrap_real_handler(None, "nanodx"))
+pannanodx_handler_remote = ray.remote(_wrap_real_handler(None, "pannanodx"))
+random_forest_handler_remote = ray.remote(_wrap_real_handler(None, "random_forest"))
+marlin_handler_remote = ray.remote(_wrap_real_handler(None, "marlin"))
+lamprey_handler_remote = ray.remote(_wrap_real_handler(None, "lamprey"))
+tucan_handler_remote = ray.remote(_wrap_real_handler(None, "tucan"))
+mnpflex_handler_remote = ray.remote(_wrap_real_handler(None, "mnpflex"))
 
 
 # ---------- TypeProcessor & Coordinator Actors ----------
@@ -2215,16 +2150,16 @@ class Coordinator:
             ("lamprey", lamprey_handler_remote),
             ("tucan", tucan_handler_remote),
             ("mnpflex", mnpflex_handler_remote),
-            ("igv_bam", ray.remote(_wrap_real_handler(_igv_bam_handler, "igv_bam"))),
+            ("igv_bam", ray.remote(_wrap_real_handler(None, "igv_bam"))),
             (
                 "snp_analysis",
-                ray.remote(_wrap_real_handler(_snp_analysis_handler, "snp_analysis")),
+                ray.remote(_wrap_real_handler(None, "snp_analysis")),
             ),
             (
                 "target_bam_finalize",
                 ray.remote(
                     _wrap_real_handler(
-                        _target_bam_finalize_handler, "target_bam_finalize"
+                        None, "target_bam_finalize"
                     )
                 ),
             ),
@@ -2290,44 +2225,37 @@ class Coordinator:
                     return self.bed_workers
                 return 1
 
-            # Create pools and register handlers
-            pools: Dict[str, Any] = {}
+            # Pass the handlers and coordinator name atomically to the existing
+            # pool actors. Ray queues actor methods until construction completes,
+            # so startup does not need to wait on each registration RPC.
             for pool_name, job_types in groups.items():
                 par = pool_parallel(pool_name)
                 actor_name = f"pool_{pool_name}"
                 job_timeout = getattr(self, "job_timeout_seconds", 0) or 0
+                handlers = {
+                    jt: (rf, RESOURCE_HINTS.get(jt, {}))
+                    for jt, rf in registrations
+                    if jt in job_types
+                }
+                args = (pool_name, par, job_timeout, handlers, "robin_coordinator")
                 try:
                     pool = Pool.options(
                         name=actor_name, max_concurrency=max(1, int(par)), num_cpus=0
-                    ).remote(pool_name, par, job_timeout)
+                    ).remote(*args)
                 except Exception:
                     try:
-                        # Some Ray versions don't allow num_cpus=0; use a tiny fractional CPU to avoid reservation deadlock
+                        # Some Ray versions don't allow num_cpus=0.
                         pool = Pool.options(
                             name=actor_name,
                             max_concurrency=max(1, int(par)),
                             num_cpus=0.001,
-                        ).remote(pool_name, par, job_timeout)
+                        ).remote(*args)
                     except Exception:
                         pool = Pool.options(max_concurrency=max(1, int(par))).remote(
-                            pool_name, par, job_timeout
+                            *args
                         )
-                pools[pool_name] = pool
-                # Wire coordinator callback
-                try:
-                    # Fire-and-forget to avoid blocking if actor cannot start immediately
-                    pool.set_coordinator_name.remote("robin_coordinator")
-                except Exception:
-                    pass
-                # Register handlers on the pool and map processors
-                for jt, rf in registrations:
-                    if jt in job_types:
-                        opts = RESOURCE_HINTS.get(jt, {})
-                        try:
-                            await pool.register_handler.remote(jt, rf, opts)
-                        except Exception:
-                            pass
-                        self.processors[jt] = pool
+                for jt in handlers:
+                    self.processors[jt] = pool
             self.using_pools = True
         elif preset == "high":
             # High-performance: per-type actors (legacy model), actors reserve 1 CPU by default
@@ -3232,12 +3160,13 @@ class Coordinator:
         """
         Clean up CNV sample cache for completed samples to prevent unbounded memory growth.
         """
-        if clear_sample_cache is None:
-            return  # CNV module not available
+        cnv = sys.modules.get("robin.analysis.cnv_analysis")
+        if cnv is None:
+            return  # Nothing is cached in this process.
 
         try:
             # Get current cache stats
-            cache_stats = get_sample_cache_stats() if get_sample_cache_stats else {}
+            cache_stats = cnv.get_sample_cache_stats()
             current_time = time.time()
 
             # Clean up cache for samples that haven't been accessed recently (10 minutes)
@@ -3253,7 +3182,7 @@ class Coordinator:
             # Clean up old samples
             for sample_id in samples_to_cleanup:
                 try:
-                    clear_sample_cache(sample_id)
+                    cnv.clear_sample_cache(sample_id)
                 except Exception:
                     pass
 
@@ -4802,11 +4731,13 @@ class Coordinator:
         Returns:
             Dictionary with CNV cache statistics
         """
-        if get_sample_cache_stats is None:
+        try:
+            cnv = import_module("robin.analysis.cnv_analysis")
+        except Exception:
             return {"error": "CNV module not available"}
 
         try:
-            return get_sample_cache_stats()
+            return cnv.get_sample_cache_stats()
         except Exception as e:
             return {"error": str(e)}
 
@@ -4943,15 +4874,17 @@ class Pool:
         queue_name: str,
         max_parallel: int = 1,
         job_timeout_seconds: int = 0,
+        handlers: Optional[Dict[str, Tuple[Any, Dict[str, Any]]]] = None,
+        coordinator_name: Optional[str] = None,
     ):
         self.queue_name = queue_name
         self.max_parallel = max(1, int(max_parallel))
         self.job_timeout_seconds = max(0, int(job_timeout_seconds))
         # job_type -> (remote_func, resource_options)
-        self.handlers: Dict[str, Tuple[Any, Dict[str, Any]]] = {}
+        self.handlers: Dict[str, Tuple[Any, Dict[str, Any]]] = dict(handlers or {})
         # callback to Coordinator actor
         self._coordinator = None
-        self._coordinator_name: Optional[str] = None
+        self._coordinator_name = coordinator_name
         # ref -> (job, start_time) for timeout and completion
         self._inflight_data: Dict[Any, Tuple[Job, float]] = {}
         self._timed_out_jobs: Set[str] = set()
@@ -4983,12 +4916,10 @@ class Pool:
                 pass
 
     async def set_coordinator_name(self, coord_name: str):
-        # store Coordinator actor name; resolve handle lazily
+        # The coordinator may not be registered while its pools are starting.
+        # Resolve the handle lazily when a completion callback is needed.
         self._coordinator_name = coord_name
-        try:
-            self._coordinator = ray.get_actor(coord_name)
-        except Exception:
-            self._coordinator = None
+        self._coordinator = None
         return True
 
     def _get_coordinator(self):
@@ -6476,7 +6407,13 @@ async def run(
         pass  # No reference genome provided
 
     # Ensure any previous coordinator/pool actors are terminated to avoid stale handles
+    cleanup_started = time.monotonic()
     _kill_stale_robin_actors()
+    logging.info(
+        "Ray stale-actor cleanup completed in %.2fs",
+        time.monotonic() - cleanup_started,
+    )
+    coordinator_started = time.monotonic()
     # Start a fresh coordinator (not detached)
     job_timeout = _job_timeout_seconds()
     if job_timeout > 0:
@@ -6521,7 +6458,16 @@ async def run(
     try:
         await coord.setup.remote()
     except Exception:
-        pass
+        logging.warning(
+            "Ray coordinator setup failed after %.2fs",
+            time.monotonic() - coordinator_started,
+            exc_info=True,
+        )
+    else:
+        logging.info(
+            "Ray coordinator setup completed in %.2fs",
+            time.monotonic() - coordinator_started,
+        )
 
     # Set work_dir on coordinator so it's available during shutdown
     if work_dir:
@@ -6534,6 +6480,7 @@ async def run(
     # This ensures the GUI is available as soon as possible, before any jobs start
     gui_launcher = None
     gui_publish_task = None
+    gui_started = time.monotonic()
     try:
         if with_gui:
             _load_gui_hooks()
@@ -6557,6 +6504,10 @@ async def run(
                 workflow_toml=workflow_toml,
             )
             gui_launcher = launcher
+            logging.info(
+                "GUI import and launch completed in %.2fs",
+                time.monotonic() - gui_started,
+            )
             try:
                 url = (
                     launcher.get_gui_url()
@@ -7071,7 +7022,10 @@ if __name__ == "__main__":
         os.environ["RAY_MAX_LIMIT_FROM_DATA_SOURCE"] = "100000"
     try:
         # Expose dashboard on all interfaces when supported
-        init_kwargs = {"address": args.ray_address}
+        init_kwargs = {
+            "address": args.ray_address,
+            "include_dashboard": not args.no_ray_dashboard,
+        }
 
         if not args.no_ray_dashboard:
             init_kwargs.update(

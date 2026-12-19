@@ -705,7 +705,7 @@ def add_snp_section(launcher: Any, sample_dir: Path) -> None:
             label.text = text
             classes = "classification-insight-meta"
             if tone == "running":
-                classes = "text-sm text-blue-600"
+                classes = "text-sm robin-text-info"
             elif tone == "error":
                 classes = "classification-insight-level classification-insight-level--low w-full"
             label.classes(replace=classes)

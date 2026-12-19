@@ -33,6 +33,26 @@
   --semantic-negative: #DC2626;
   --semantic-warning: #92400E;
 
+  /* Semantic status text and tinted surfaces */
+  --robin-fusion-gene-a: #2f855a;
+  --robin-fusion-gene-b: #c2413b;
+  --robin-neutral-ink: #475569;
+  --robin-neutral-surface: #F1F5F9;
+  --robin-success-ink: #166534;
+  --robin-success-surface: #DCFCE7;
+  --robin-info-ink: #075985;
+  --robin-info-surface: #E0F2FE;
+  --robin-warning-ink: #92400E;
+  --robin-warning-surface: #FEF3C7;
+  --robin-caution-ink: #9A3412;
+  --robin-caution-surface: #FFEDD5;
+  --robin-error-ink: #9F1239;
+  --robin-error-surface: #FFE4E6;
+  --robin-violet-ink: #6B21A8;
+  --robin-violet-surface: #F3E8FF;
+  --robin-teal-ink: #115E59;
+  --robin-teal-surface: #CCFBF1;
+
   /* Surfaces — white / slate-50 gradient via body */
   --md-surface: #FFFFFF;
   --md-surface-container: #F8FAFC;
@@ -159,6 +179,25 @@
   --semantic-positive: #34D399;
   --semantic-negative: #FB7185;
   --semantic-warning: #FCD34D;
+
+  --robin-fusion-gene-a: #23734b;
+  --robin-fusion-gene-b: #b73636;
+  --robin-neutral-ink: #CBD5E1;
+  --robin-neutral-surface: #273449;
+  --robin-success-ink: #86EFAC;
+  --robin-success-surface: #143D2D;
+  --robin-info-ink: #7DD3FC;
+  --robin-info-surface: #15354A;
+  --robin-warning-ink: #FCD34D;
+  --robin-warning-surface: #44331A;
+  --robin-caution-ink: #FDBA74;
+  --robin-caution-surface: #442A1B;
+  --robin-error-ink: #FDA4AF;
+  --robin-error-surface: #431E31;
+  --robin-violet-ink: #D8B4FE;
+  --robin-violet-surface: #35294D;
+  --robin-teal-ink: #99F6E4;
+  --robin-teal-surface: #113B39;
 
   --md-surface: #09090B;
   --md-surface-container: #0F172A;

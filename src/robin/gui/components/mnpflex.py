@@ -34,7 +34,10 @@ from robin.analysis.mnpflex_eligibility import (
     sample_ready_for_mnpflex_auto_run_from_dir,
 )
 from robin.analysis.mnpflex_runner import preflight_mnpflex_runtime, run_mnpflex_analysis
-from robin.gui.theme import styled_table, client_timer, stop_timer, get_user_dark_mode
+from robin.gui.theme import (
+    styled_table, client_timer, stop_timer, get_user_dark_mode,
+    register_theme_sync_callback,
+)
 
 
 def add_mnpflex_section(launcher: Any, sample_dir: Path, sample_id: str) -> None:
@@ -798,6 +801,29 @@ def add_mnpflex_section(launcher: Any, sample_dir: Path, sample_id: str) -> None
                 "plots": plots,
             }
 
+        chart_state = {"history": [], "ranking": [], "dark": None}
+
+        def _update_mnpflex_charts() -> None:
+            dark = get_user_dark_mode(default=False)
+            history = chart_state["history"]
+            ranking_history = chart_state["ranking"]
+            for level, chart in history_charts.items():
+                prediction_labels[level].set_text(prediction_summary(ranking_history, level))
+                if ranking_history is history:
+                    bar_options, time_options = classifier_chart_options(history, level, dark=dark)
+                else:
+                    bar_options, _ = classifier_chart_options(ranking_history, level, dark=dark)
+                    _, time_options = classifier_chart_options(history, level, dark=dark)
+                ranking_charts[level].options.update(bar_options)
+                ranking_charts[level].update()
+                chart.options.update(time_options)
+                chart.update()
+            chart_state["dark"] = dark
+
+        def _sync_mnpflex_theme() -> None:
+            if chart_state["dark"] != get_user_dark_mode(default=False):
+                _update_mnpflex_charts()
+
         def _apply_mnpflex_disk_payload(payload: Dict[str, Any]) -> None:
             """Apply preloaded MNPFlex summary and images to the UI."""
             _update_labels(payload.get("summary"), payload.get("summary_path"))
@@ -810,18 +836,8 @@ def add_mnpflex_section(launcher: Any, sample_dir: Path, sample_id: str) -> None
             if not history and payload.get("summary"):
                 # Show the current ranking for older results without inventing history.
                 ranking_history = [history_record(payload["summary"], timestamp_ms=0, run_mode="manual")]
-            for level, chart in history_charts.items():
-                prediction_labels[level].set_text(prediction_summary(ranking_history, level))
-                bar_options, _ = classifier_chart_options(
-                    ranking_history, level, dark=get_user_dark_mode(default=False)
-                )
-                _, time_options = classifier_chart_options(
-                    history, level, dark=get_user_dark_mode(default=False)
-                )
-                ranking_charts[level].options.update(bar_options)
-                ranking_charts[level].update()
-                chart.options.update(time_options)
-                chart.update()
+            chart_state.update(history=history, ranking=ranking_history)
+            _update_mnpflex_charts()
             qc_plots_container.clear()
             mgmt_plot_container.clear()
             for p in payload.get("plots") or []:
@@ -1117,7 +1133,14 @@ def add_mnpflex_section(launcher: Any, sample_dir: Path, sample_id: str) -> None
         refresh_timer = client_timer(30.0, _poll_status, active=True, immediate=False)
         client_timer(0.5, _poll_status, once=True)
 
+        unregister_theme_sync = register_theme_sync_callback(
+            _sync_mnpflex_theme,
+            element=next(iter(history_charts.values()), None),
+            immediate=True,
+        )
+
         def _on_disconnect_cleanup() -> None:
+            unregister_theme_sync()
             stop_timer(refresh_timer)
             stop_timer(bed_build_timer)
 

@@ -20,6 +20,7 @@ except ImportError:  # pragma: no cover
     app = None
     background_tasks = None
 
+from robin.gui.chart_theme import chart_palette
 from robin.gui.theme import (
     styled_table,
     register_theme_sync_callback,
@@ -85,11 +86,11 @@ def _render_paged_df_table(
         rows_per_page_options=[25, 50, 100, 250],
     )
 
-    count_label = ui.label("").classes("text-xs text-gray-500")
+    count_label = ui.label("").classes("text-xs robin-text-muted")
     if preview_mode:
         ui.label(
             f"Preview mode: showing first {len(source_df):,} rows of {len(df):,}."
-        ).classes("text-xs text-amber-600")
+        ).classes("text-xs robin-text-warning")
 
     def _fill_from_pagination(pag: Dict[str, Any]) -> None:
         total = len(page_state["filtered_positions"])
@@ -414,25 +415,7 @@ def _cov_mean_line_color() -> str:
 
 def _cov_chrome_palette() -> Dict[str, str]:
     """Titles / axes / legend / tooltip for coverage ECharts (matches classification charts)."""
-    if _cov_ui_dark():
-        return {
-            "title": "#f1f5f9",
-            "axis": "#cbd5e1",
-            "split": "rgba(148, 163, 184, 0.35)",
-            "legend": "#cbd5e1",
-            "tooltip_bg": "rgba(15, 23, 42, 0.96)",
-            "tooltip_border": "#475569",
-            "tooltip_text": "#f8fafc",
-        }
-    return {
-        "title": "#0f172a",
-        "axis": "#1e293b",
-        "split": "rgba(51, 65, 85, 0.45)",
-        "legend": "#1e293b",
-        "tooltip_bg": "rgba(255, 255, 255, 0.96)",
-        "tooltip_border": "#e2e8f0",
-        "tooltip_text": "#0f172a",
-    }
+    return chart_palette(_cov_ui_dark())
 
 
 def _cov_area_fill_primary() -> str:
@@ -443,9 +426,7 @@ def _cov_area_fill_primary() -> str:
 
 
 def _cov_line_primary() -> str:
-    if _cov_ui_dark():
-        return "#22c55e"
-    return "#10b981"
+    return chart_palette(_cov_ui_dark())["positive"]
 
 
 def _short_chr_label(name: str) -> str:
@@ -1577,7 +1558,7 @@ def add_igv_viewer(launcher: Any, sample_dir: Path) -> None:
                     return True
                 except Exception as e:
                     igv_lib_status.set_text("IGV library: ✗ Error checking")
-                    igv_lib_status.classes("text-xs text-red-600")
+                    igv_lib_status.classes("text-xs robin-text-error")
                     print(f"Error checking IGV library: {e}")
                     return False
             except Exception:
@@ -2998,23 +2979,23 @@ def _coverage_load_refresh_data(
             q_text = coverage_quality_name(target_cov_v)
             if q_text == "Excellent":
                 q_cls, q_bg = (
-                    "text-emerald-700",
-                    "bg-emerald-100",
+                    "robin-text-success",
+                    "robin-bg-success",
                 )
             elif q_text == "Good":
                 q_cls, q_bg = (
-                    "text-sky-700",
-                    "bg-sky-100",
+                    "robin-text-info",
+                    "robin-bg-info",
                 )
             elif q_text == "Moderate":
                 q_cls, q_bg = (
-                    "text-amber-700",
-                    "bg-amber-100",
+                    "robin-text-warning",
+                    "robin-bg-warning",
                 )
             else:
                 q_cls, q_bg = (
-                    "text-rose-700",
-                    "bg-rose-100",
+                    "robin-text-error",
+                    "robin-bg-error",
                 )
             quality = {
                 "q_text": q_text,
@@ -3084,7 +3065,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                         "robin-text-muted font-medium"
                     )
                     cov_quality_badge = ui.label("--x").classes(
-                        "robin-status-badge bg-gray-100 text-gray-600"
+                        "robin-status-badge robin-bg-neutral robin-text-muted"
                     )
             with ui.column().classes("gap-1 items-end"):
                 cov_global_lbl = ui.label("Global Estimated Coverage: --x").classes(
@@ -3099,20 +3080,20 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
         read_length_metrics = ui.row().classes("w-full gap-4 flex-wrap mt-2")
         with read_length_metrics:
             with ui.column().classes("gap-0 min-w-[12rem]"):
-                ui.label("On-target read length").classes("text-xs font-medium text-gray-500")
+                ui.label("On-target read length").classes("text-xs font-medium robin-text-muted")
                 cov_on_len_lbl = ui.label("Mean — · Median —").classes(
-                    "text-sm text-gray-700"
+                    "text-sm robin-text-muted"
                 )
                 cov_on_n_lbl = ui.label("0 primary reads").classes(
-                    "text-xs text-gray-500"
+                    "text-xs robin-text-muted"
                 )
             with ui.column().classes("gap-0 min-w-[12rem]"):
-                ui.label("Off-target read length").classes("text-xs font-medium text-gray-500")
+                ui.label("Off-target read length").classes("text-xs font-medium robin-text-muted")
                 cov_off_len_lbl = ui.label("Mean — · Median —").classes(
-                    "text-sm text-gray-700"
+                    "text-sm robin-text-muted"
                 )
                 cov_off_n_lbl = ui.label("0 primary reads").classes(
-                    "text-xs text-gray-500"
+                    "text-xs robin-text-muted"
                 )
         read_length_chart_card = ui.card().classes("robin-card w-full")
         read_length_zoom_state: Dict[str, Any] = {
@@ -3218,7 +3199,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                 ui.label(
                     "Empty bins are kept so spacing stays log-proportional. "
                     "Drag the slider, click Fit data, or scroll on the chart to zoom."
-                ).classes("text-xs text-gray-500")
+                ).classes("text-xs robin-text-muted")
                 with ui.row().classes("gap-1 shrink-0"):
                     ui.button(
                         "Fit data", on_click=lambda: _zoom_read_length("data")
@@ -3355,7 +3336,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                 "Signal-first view of target coverage over time: a population mean and ±2σ envelope, "
                 "ghosted in-range targets, and highlighted outliers. Outliers are points where a target’s "
                 "coverage is more than 2 SD from the cross-gene mean at that timestamp."
-            ).classes("text-sm text-gray-600 mb-4")
+            ).classes("text-sm robin-text-muted mb-4")
 
             def _get_coverage_state():
                 key = str(sample_dir)
@@ -3392,7 +3373,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                     if not time_coverage_file.exists():
                         with container:
                             container.clear()
-                            ui.label("No target_coverage_time.csv file found.").classes("text-gray-600")
+                            ui.label("No target_coverage_time.csv file found.").classes("robin-text-muted")
                         return
 
                     # Load data
@@ -3400,12 +3381,12 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                     if df.empty:
                         with container:
                             container.clear()
-                            ui.label("No data available in target_coverage_time.csv").classes("text-gray-600")
+                            ui.label("No data available in target_coverage_time.csv").classes("robin-text-muted")
                         return
                     if not {'chrom', 'startpos', 'endpos', 'name'}.issubset(df.columns):
                         with container:
                             container.clear()
-                            ui.label("target_coverage_time.csv missing chrom/startpos/endpos/name columns").classes("text-gray-600")
+                            ui.label("target_coverage_time.csv missing chrom/startpos/endpos/name columns").classes("robin-text-muted")
                         return
 
                     # Convert timestamp to datetime (milliseconds to datetime)
@@ -3816,9 +3797,9 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                         # Show summary of outlier targets
                         if outlier_targets:
                             outlier_count = len(outlier_targets)
-                            ui.label(f"Showing profiles for {min(outlier_count, outlier_limit)} outlier targets (out of {outlier_count} total)").classes("text-sm text-gray-600 mt-2")
+                            ui.label(f"Showing profiles for {min(outlier_count, outlier_limit)} outlier targets (out of {outlier_count} total)").classes("text-sm robin-text-muted mt-2")
                         else:
-                            ui.label("No significant outliers detected.").classes("text-gray-600 mt-2")
+                            ui.label("No significant outliers detected.").classes("robin-text-muted mt-2")
 
                 except Exception as e:
                     logging.error(f"Error plotting target coverage over time: {e}")
@@ -3827,7 +3808,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                     if ui_element_exists(container):
                         with container:
                             container.clear()
-                            ui.label(f"Error: {str(e)}").classes("text-red-600")
+                            ui.label(f"Error: {str(e)}").classes("robin-text-error")
 
             # Defer plot work so the sample page shell and websocket can finish first
             client_timer(0.05, _plot_target_coverage_over_time, once=True)
@@ -3843,7 +3824,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
 
             # Outlier limit (plot updates automatically when target_coverage_time.csv changes)
             with ui.row().classes("w-full mt-4 items-center gap-3"):
-                ui.label("Outliers to show").classes("text-sm text-gray-600")
+                ui.label("Outliers to show").classes("text-sm robin-text-muted")
                 ui.number(
                     value=outlier_limit_state["value"],
                     min=1,
@@ -3899,18 +3880,18 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
 
             # Panel legend with color coding
             panel_colors = {
-                "rCNS2": ("bg-blue-100", "text-blue-800", "rCNS2 Panel"),
-                "AML": ("bg-green-100", "text-green-800", "AML Panel"),
-                "Sarcoma": ("bg-orange-100", "text-orange-800", "Sarcoma Panel"),
-                "Unknown Panel": ("bg-yellow-100", "text-yellow-800", "Unknown Panel")
+                "rCNS2": ("robin-bg-info", "robin-text-info", "rCNS2 Panel"),
+                "AML": ("robin-bg-success", "robin-text-success", "AML Panel"),
+                "Sarcoma": ("robin-bg-caution", "robin-text-caution", "Sarcoma Panel"),
+                "Unknown Panel": ("robin-bg-warning", "robin-text-warning", "Unknown Panel")
             }
 
             if not target_panel:
                 # No panel found - show warning
-                panel_color_classes, panel_text_classes, panel_display_name = ("bg-red-100", "text-red-800", "Panel Not Found")
+                panel_color_classes, panel_text_classes, panel_display_name = ("robin-bg-error", "robin-text-error", "Panel Not Found")
             else:
                 panel_color_classes, panel_text_classes, panel_display_name = panel_colors.get(
-                    target_panel, ("bg-gray-100", "text-gray-800", f"{target_panel} Panel")
+                    target_panel, ("robin-bg-neutral", "robin-text", f"{target_panel} Panel")
                 )
 
             # Store panel information in state for use by other functions
@@ -3929,10 +3910,10 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                 ).props("flat dense no-caps outline").classes("hidden")
 
             with ui.row().classes("w-full items-center gap-2 mb-2"):
-                ui.label("Panel:").classes("text-sm font-medium text-gray-600")
+                ui.label("Panel:").classes("text-sm font-medium robin-text-muted")
                 ui.label(panel_display_name).classes(f"px-2 py-1 rounded text-sm font-medium {panel_color_classes} {panel_text_classes}")
-                ui.label("•").classes("text-gray-400")
-                ui.label("Target regions defined by gene panel").classes("text-xs text-gray-500")
+                ui.label("•").classes("robin-text-muted")
+                ui.label("Target regions defined by gene panel").classes("text-xs robin-text-muted")
 
             # Add detailed panel information in an expansion
             with ui.expansion().classes("w-full mb-2").props("icon=info dense"):
@@ -4353,7 +4334,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                 """
     <q-td key="outlier_status" :props="props">
     <span v-if="props.value">{{ props.value }}</span>
-    <span v-else class="text-gray-400">—</span>
+    <span v-else class="robin-text-muted">—</span>
     </q-td>
     """,
             )
@@ -4366,12 +4347,12 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                     igv_div = ui.element("div").classes("w-full h-[600px] border")
                     igv_div._props["id"] = "igv-container"
                     igv_status = ui.label("Checking for IGV-ready BAM files...").classes(
-                        "text-sm text-gray-600"
+                        "text-sm robin-text-muted"
                     )
 
                     # Add IGV library status indicator
                     igv_lib_status = ui.label("IGV library: Checking...").classes(
-                        "text-xs text-gray-500"
+                        "text-xs robin-text-muted"
                     )
 
                     # IGV state management - prevent unnecessary redraws
@@ -4484,14 +4465,14 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                             # Update the status indicator
                             if result:
                                 igv_lib_status.set_text("IGV library: ✓ Loaded and ready")
-                                igv_lib_status.classes("text-xs text-green-600")
+                                igv_lib_status.classes("text-xs robin-text-success")
                             else:
                                 igv_lib_status.set_text("IGV library: ✗ Not ready")
-                                igv_lib_status.classes("text-xs text-red-600")
+                                igv_lib_status.classes("text-xs robin-text-error")
                             return result
                         except Exception as e:
                             igv_lib_status.set_text("IGV library: ✗ Error checking")
-                            igv_lib_status.classes("text-xs text-red-600")
+                            igv_lib_status.classes("text-xs robin-text-error")
                             print(f"Error checking IGV library: {e}")
                             return False
                     except Exception:
@@ -5345,12 +5326,12 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                 with ui.column().classes("gap-2"):
                     ui.label("Variant Calling").classes("text-sm font-medium")
                     snp_status_label = ui.label("Ready to run SNP analysis").classes(
-                        "text-sm text-gray-600"
+                        "text-sm robin-text-muted"
                     )
 
                     # Add file availability status
                     snp_files_status = ui.label("Checking required files...").classes(
-                        "text-xs text-gray-500"
+                        "text-xs robin-text-muted"
                     )
 
                 with ui.column().classes("gap-2 items-end"):
@@ -5386,11 +5367,11 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                     ui.label("• snpEff and SnpSift installed")
 
                 # Add helpful note about file generation
-                with ui.row().classes("w-full mt-2 p-2 bg-blue-50 rounded"):
-                    ui.icon("info").classes("text-blue-600")
+                with ui.row().classes("w-full mt-2 p-2 robin-bg-info rounded"):
+                    ui.icon("info").classes("robin-text-info")
                     ui.label(
                         "Note: Both target.bam and targets_exceeding_threshold.bed are automatically generated when you run target analysis. You don't need to create them manually."
-                    ).classes("text-sm text-blue-800")
+                    ).classes("text-sm robin-text-info")
 
             # Lazy-load SNP/INDEL UI when Results expansion opens (avoids full VCF parse on page load)
             snp_results_lazy_state: Dict[str, Any] = {"sig": None}
@@ -5414,7 +5395,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
             with snp_results_expansion:
                 snp_results_status = (
                     ui.label("Expand this section to load variant results.")
-                    .classes("text-sm text-gray-600")
+                    .classes("text-sm robin-text-muted")
                     .props("data-snp-results-status")
                 )
                 snp_results_container = ui.column().classes("w-full")
@@ -5442,15 +5423,15 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                                         try:
                                             snp_df = pd.read_csv(snp_csv)
                                             ui.label(f"Total SNPs: {len(snp_df)}").classes(
-                                                "text-xs text-gray-600"
+                                                "text-xs robin-text-muted"
                                             )
                                         except Exception:
                                             ui.label("SNP data available").classes(
-                                                "text-xs text-green-600"
+                                                "text-xs robin-text-success"
                                             )
                                     else:
                                         ui.label("SNP data available").classes(
-                                            "text-xs text-green-600"
+                                            "text-xs robin-text-success"
                                         )
 
                                 with ui.card().classes("flex-1"):
@@ -5460,14 +5441,14 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                                             indel_df = pd.read_csv(indel_csv)
                                             ui.label(
                                                 f"Total INDELs: {len(indel_df)}"
-                                            ).classes("text-xs text-gray-600")
+                                            ).classes("text-xs robin-text-muted")
                                         except Exception:
                                             ui.label("INDEL data available").classes(
-                                                "text-xs text-green-600"
+                                                "text-xs robin-text-success"
                                             )
                                     else:
                                         ui.label("INDEL data available").classes(
-                                            "text-xs text-green-600"
+                                            "text-xs robin-text-success"
                                         )
 
                         # Update button state
@@ -5526,7 +5507,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
 
                     if not vcf_file.exists():
                         ui.label(f"No {variant_type} VCF data available").classes(
-                            "text-sm text-gray-500"
+                            "text-sm robin-text-muted"
                         )
                         return
 
@@ -5549,7 +5530,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
 
                         if not lines:
                             ui.label(f"No {variant_type} variants found").classes(
-                                "text-sm text-gray-500"
+                                "text-sm robin-text-muted"
                             )
                             return
 
@@ -5579,13 +5560,13 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
 
                     except Exception as e:
                         ui.label(f"Error reading {variant_type} VCF: {e}").classes(
-                            "text-sm text-red-500"
+                            "text-sm robin-text-error"
                         )
                         return
 
                     if df.empty:
                         ui.label(f"No {variant_type} variants found").classes(
-                            "text-sm text-gray-500"
+                            "text-sm robin-text-muted"
                         )
                         return
 
@@ -5596,7 +5577,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                                 "text-sm font-medium"
                             )
                             ui.label(f"{len(df)}").classes(
-                                "text-2xl font-bold text-blue-600"
+                                "text-2xl font-bold robin-text-info"
                             )
 
                         with ui.card().classes("flex-1"):
@@ -5609,15 +5590,15 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                                         1 for val in df["FILTER"] if str(val) == "PASS"
                                     )
                                     ui.label(f"{passing}").classes(
-                                        "text-2xl font-bold text-green-600"
+                                        "text-2xl font-bold robin-text-success"
                                     )
                                 except Exception as e:
                                     logging.debug(f"   Coverage: <access denied>: {e}")
                                     ui.label("N/A").classes(
-                                        "text-2xl font-bold text-gray-400"
+                                        "text-2xl font-bold robin-text-muted"
                                     )
                             else:
-                                ui.label("N/A").classes("text-2xl font-bold text-gray-400")
+                                ui.label("N/A").classes("text-2xl font-bold robin-text-muted")
 
                         with ui.card().classes("flex-1"):
                             ui.label("Avg Quality").classes("text-sm font-medium")
@@ -5629,19 +5610,19 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                                     avg_qual = qual_values.mean()
                                     if pd.notna(avg_qual):
                                         ui.label(f"{avg_qual:.1f}").classes(
-                                            "text-2xl font-bold text-purple-600"
+                                            "text-2xl font-bold robin-text-violet"
                                         )
                                     else:
                                         ui.label("N/A").classes(
-                                            "text-2xl font-bold text-gray-400"
+                                            "text-2xl font-bold robin-text-muted"
                                         )
                                 except Exception as e:
                                     logging.debug(f"   Coverage: <access denied>: {e}")
                                     ui.label("N/A").classes(
-                                        "text-2xl font-bold text-gray-400"
+                                        "text-2xl font-bold robin-text-muted"
                                     )
                             else:
-                                ui.label("N/A").classes("text-2xl font-bold text-gray-400")
+                                ui.label("N/A").classes("text-2xl font-bold robin-text-muted")
 
                     # Add filtering controls
                     with ui.row().classes("w-full gap-3 mb-4"):
@@ -5714,7 +5695,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                         """Create a conventional table from pandas DataFrame"""
                         if data_df.empty:
                             ui.label(f"No {v_type}s match the current filters").classes(
-                                "text-sm text-gray-500"
+                                "text-sm robin-text-muted"
                             )
                             return None
 
@@ -5736,7 +5717,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                             display_df = display_df[display_columns]
                         else:
                             ui.label(f"Invalid VCF format for {v_type}s").classes(
-                                "text-sm text-red-500"
+                                "text-sm robin-text-error"
                             )
                             return None
 
@@ -5852,11 +5833,11 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                         # Add row count display
                         ui.label(
                             f"Showing {len(filtered_df)} of {len(df)} {variant_type}s"
-                        ).classes("text-sm text-gray-600 ml-auto")
+                        ).classes("text-sm robin-text-muted ml-auto")
 
                 except Exception as e:
                     ui.label(f"Error displaying {variant_type} table: {e}").classes(
-                        "text-sm text-red-500"
+                        "text-sm robin-text-error"
                     )
 
             # Function to show variant details
@@ -5925,7 +5906,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                         snp_files_status.set_text(
                             " Missing target.bam - run target analysis first"
                         )
-                        snp_files_status.classes(replace="text-xs text-red-500")
+                        snp_files_status.classes(replace="text-xs robin-text-error")
                         snp_analysis_button.disable()
                         return False
 
@@ -5933,7 +5914,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                         snp_files_status.set_text(
                             " Missing targets_exceeding_threshold.bed - run target analysis first"
                         )
-                        snp_files_status.classes(replace="text-xs text-red-500")
+                        snp_files_status.classes(replace="text-xs robin-text-error")
                         snp_analysis_button.disable()
                         return False
 
@@ -5946,24 +5927,24 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                             snp_files_status.set_text(
                                 "BED file is empty - no regions exceed threshold"
                             )
-                            snp_files_status.classes(replace="text-xs text-yellow-500")
+                            snp_files_status.classes(replace="text-xs robin-text-warning")
                             snp_analysis_button.disable()
                             return False
                         else:
                             snp_files_status.set_text("All required files available")
-                            snp_files_status.classes(replace="text-xs text-green-500")
+                            snp_files_status.classes(replace="text-xs robin-text-success")
                             snp_analysis_button.enable()
                             return True
 
                     except Exception as e:
                         snp_files_status.set_text(f" Error reading BED file: {e}")
-                        snp_files_status.classes(replace="text-xs text-red-500")
+                        snp_files_status.classes(replace="text-xs robin-text-error")
                         snp_analysis_button.disable()
                         return False
 
                 except Exception as e:
                     snp_files_status.set_text(f" Error checking files: {e}")
-                    snp_files_status.classes(replace="text-xs text-red-500")
+                    snp_files_status.classes(replace="text-xs robin-text-error")
                     snp_analysis_button.disable()
                     return False
 
@@ -6018,7 +5999,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                     snp_results_lazy_state["sig"] = None
                     snp_analysis_button.disable()
                     snp_status_label.set_text("Starting SNP analysis...")
-                    snp_status_label.classes(replace="text-sm text-blue-600")
+                    snp_status_label.classes(replace="text-sm robin-text-info")
 
                     # Create and submit SNP analysis job
                     try:
@@ -6168,7 +6149,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                                             "Job submitted to workflow queue"
                                         )
                                         snp_status_label.classes(
-                                            replace="text-sm text-blue-600"
+                                            replace="text-sm robin-text-info"
                                         )
                                     else:
                                         raise Exception(
@@ -6192,7 +6173,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                                             "Job submitted to workflow queue"
                                         )
                                         snp_status_label.classes(
-                                            replace="text-sm text-blue-600"
+                                            replace="text-sm robin-text-info"
                                         )
                                     else:
                                         raise Exception(
@@ -6228,7 +6209,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                                         var statusElement = document.querySelector('{snp_status_label.id}');
                                         if (statusElement) {{
                                             statusElement.textContent = "SNP analysis failed: " + "{str(e)}";
-                                            statusElement.className = "text-sm text-red-600";
+                                            statusElement.className = "text-sm robin-text-error";
                                         }}
 
                                         // Re-enable button
@@ -6253,13 +6234,13 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                         ui.notify(f"Failed to start SNP analysis: {e}", type="error")
                         snp_analysis_button.enable()
                         snp_status_label.set_text("Failed to start SNP analysis")
-                        snp_status_label.classes(replace="text-sm text-red-600")
+                        snp_status_label.classes(replace="text-sm robin-text-error")
 
                 except Exception as e:
                     ui.notify(f"Error triggering SNP analysis: {e}", type="error")
                     snp_analysis_button.enable()
                     snp_status_label.set_text("Error triggering SNP analysis")
-                    snp_status_label.classes(replace="text-sm text-red-600")
+                    snp_status_label.classes(replace="text-sm robin-text-error")
 
     # Lightweight Gene Analysis section (only shown in development mode)
     if is_development_mode:
@@ -6274,11 +6255,11 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                     ui.label("Variant Analysis").classes("text-sm font-medium")
                     lga_status_label = ui.label(
                         "Ready to run lightweight variant analysis"
-                    ).classes("text-sm text-gray-600")
+                    ).classes("text-sm robin-text-muted")
 
                     # Add file availability status
                     lga_files_status = ui.label("Checking required files...").classes(
-                        "text-xs text-gray-500"
+                        "text-xs robin-text-muted"
                     )
 
                 with ui.column().classes("gap-2 items-end"):
@@ -6310,11 +6291,11 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                     ui.label("• Reference genome (optional) - for enhanced analysis")
 
                 # Add helpful note about file generation
-                with ui.row().classes("w-full mt-2 p-2 bg-blue-50 rounded"):
-                    ui.icon("info").classes("text-blue-600")
+                with ui.row().classes("w-full mt-2 p-2 robin-bg-info rounded"):
+                    ui.icon("info").classes("robin-text-info")
                     ui.label(
                         "Note: This analysis automatically finds ClinVar pathogenic variants that intersect with your BED regions and analyzes coverage at those sites. It's much faster than full variant calling."
-                    ).classes("text-sm text-blue-800")
+                    ).classes("text-sm robin-text-info")
 
             # Lightweight Variant Analysis results display
             with ui.expansion().classes("w-full").props("icon=assessment"):
@@ -6323,7 +6304,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                 # Results status
                 lga_results_status = (
                     ui.label("No lightweight variant analysis results yet")
-                    .classes("text-sm text-gray-600")
+                    .classes("text-sm robin-text-muted")
                     .props("data-lga-results-status")
                 )
 
@@ -6378,11 +6359,11 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                         with ui.row().classes("w-full gap-3"):
                             with ui.card().classes("flex-1"):
                                 ui.label("JSON Results").classes("text-sm font-medium")
-                                ui.label("Available").classes("text-xs text-green-600")
+                                ui.label("Available").classes("text-xs robin-text-success")
 
                             with ui.card().classes("flex-1"):
                                 ui.label("Analysis Complete").classes("text-sm font-medium")
-                                ui.label("Ready to view").classes("text-xs text-green-600")
+                                ui.label("Ready to view").classes("text-xs robin-text-success")
 
                         # Add view results button
                         with ui.row().classes("w-full mt-4"):
@@ -6447,40 +6428,40 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                                 # Linear layout - each metric on its own row
                                 with ui.column().classes("w-full gap-3"):
                                     with ui.row().classes(
-                                        "w-full items-center justify-between p-4 bg-blue-50 rounded"
+                                        "w-full items-center justify-between p-4 robin-bg-info rounded"
                                     ):
                                         ui.label("Total Genes Analyzed").classes(
-                                            "text-lg font-medium text-gray-700"
+                                            "text-lg font-medium robin-text-muted"
                                         )
                                         ui.label(
                                             f"{metadata.get('total_genes_analyzed', 0)}"
-                                        ).classes("text-3xl font-bold text-blue-600")
+                                        ).classes("text-3xl font-bold robin-text-info")
 
                                     with ui.row().classes(
-                                        "w-full items-center justify-between p-4 bg-purple-50 rounded"
+                                        "w-full items-center justify-between p-4 robin-bg-violet rounded"
                                     ):
                                         ui.label("Total Pathogenic Variants Found").classes(
-                                            "text-lg font-medium text-gray-700"
+                                            "text-lg font-medium robin-text-muted"
                                         )
                                         ui.label(
                                             f"{metadata.get('total_variants_found', 0):,}"
-                                        ).classes("text-3xl font-bold text-purple-600")
+                                        ).classes("text-3xl font-bold robin-text-violet")
 
                                     with ui.row().classes(
-                                        "w-full items-center justify-between p-4 bg-green-50 rounded"
+                                        "w-full items-center justify-between p-4 robin-bg-success rounded"
                                     ):
                                         ui.label("Genes with Good Coverage (≥10x)").classes(
-                                            "text-lg font-medium text-gray-700"
+                                            "text-lg font-medium robin-text-muted"
                                         )
                                         ui.label(
                                             f"{metadata.get('genes_with_good_coverage_variants', 0)}"
-                                        ).classes("text-3xl font-bold text-green-600")
+                                        ).classes("text-3xl font-bold robin-text-success")
 
                                     with ui.row().classes(
-                                        "w-full items-center justify-between p-4 bg-orange-50 rounded"
+                                        "w-full items-center justify-between p-4 robin-bg-caution rounded"
                                     ):
                                         ui.label("Genes with Low Coverage (<10x)").classes(
-                                            "text-lg font-medium text-gray-700"
+                                            "text-lg font-medium robin-text-muted"
                                         )
                                         low_coverage = metadata.get(
                                             "total_genes_analyzed", 0
@@ -6488,7 +6469,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                                             "genes_with_good_coverage_variants", 0
                                         )
                                         ui.label(f"{low_coverage}").classes(
-                                            "text-3xl font-bold text-orange-600"
+                                            "text-3xl font-bold robin-text-caution"
                                         )
 
                             # Gene analysis sections - linear layout, no tabs
@@ -6533,14 +6514,14 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                             with ui.row().classes("w-full gap-3"):
                                 with ui.card().classes("flex-1"):
                                     ui.label("JSON Results").classes("text-sm font-medium")
-                                    ui.label("Available").classes("text-xs text-green-600")
+                                    ui.label("Available").classes("text-xs robin-text-success")
 
                                 with ui.card().classes("flex-1"):
                                     ui.label("Analysis Complete").classes(
                                         "text-sm font-medium"
                                     )
                                     ui.label("Ready to view").classes(
-                                        "text-xs text-green-600"
+                                        "text-xs robin-text-success"
                                     )
 
                             # Add view results button
@@ -6720,33 +6701,33 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                             # Add coverage threshold indicators
                             with ui.column().classes("w-full mt-3 gap-2"):
                                 ui.label("Coverage Thresholds:").classes(
-                                    "text-sm font-medium text-gray-600"
+                                    "text-sm font-medium robin-text-muted"
                                 )
 
                                 with ui.row().classes(
-                                    "items-center gap-3 p-2 bg-green-50 rounded"
+                                    "items-center gap-3 p-2 robin-bg-success rounded"
                                 ):
                                     ui.element("div").classes("w-4 h-4 bg-green-500 rounded")
                                     ui.label(
                                         "≥10x (Good Coverage) - Reliable variant detection"
-                                    ).classes("text-sm text-gray-700")
+                                    ).classes("text-sm robin-text-muted")
 
                                 with ui.row().classes(
-                                    "items-center gap-3 p-2 bg-orange-50 rounded"
+                                    "items-center gap-3 p-2 robin-bg-caution rounded"
                                 ):
                                     ui.element("div").classes("w-4 h-4 bg-orange-500 rounded")
                                     ui.label(
                                         "5-10x (Moderate Coverage) - Limited reliability"
-                                    ).classes("text-sm text-gray-700")
+                                    ).classes("text-sm robin-text-muted")
 
                                 with ui.row().classes(
-                                    "items-center gap-3 p-2 bg-red-50 rounded"
+                                    "items-center gap-3 p-2 robin-bg-error rounded"
                                 ):
                                     ui.element("div").classes("w-4 h-4 bg-red-500 rounded")
                                     ui.label(
                                         "<5x (Low Coverage) - Poor reliability"
                                     ).classes(
-                                        "text-sm text-gray-700"
+                                        "text-sm robin-text-muted"
                                     )
 
                         # Summary statistics
@@ -6770,44 +6751,44 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                             # Linear layout for statistics
                             with ui.column().classes("w-full gap-3"):
                                 with ui.row().classes(
-                                    "w-full items-center justify-between p-3 bg-blue-50 rounded"
+                                    "w-full items-center justify-between p-3 robin-bg-info rounded"
                                 ):
                                     ui.label("Average Coverage Across All Genes").classes(
-                                        "text-base font-medium text-gray-700"
+                                        "text-base font-medium robin-text-muted"
                                     )
                                     ui.label(f"{avg_coverage:.1f}x").classes(
-                                        "text-2xl font-bold text-blue-600"
+                                        "text-2xl font-bold robin-text-info"
                                     )
 
                                 with ui.row().classes(
-                                    "w-full items-center justify-between p-3 bg-green-50 rounded"
+                                    "w-full items-center justify-between p-3 robin-bg-success rounded"
                                 ):
                                     ui.label("Genes with High Coverage (≥10x)").classes(
-                                        "text-base font-medium text-gray-700"
+                                        "text-base font-medium robin-text-muted"
                                     )
                                     ui.label(f"{high_coverage_count}").classes(
-                                        "text-2xl font-bold text-green-600"
+                                        "text-2xl font-bold robin-text-success"
                                     )
 
                                 with ui.row().classes(
-                                    "w-full items-center justify-between p-3 bg-orange-50 rounded"
+                                    "w-full items-center justify-between p-3 robin-bg-caution rounded"
                                 ):
                                     ui.label("Genes with Low Coverage (<10x)").classes(
-                                        "text-base font-medium text-gray-700"
+                                        "text-base font-medium robin-text-muted"
                                     )
                                     ui.label(f"{low_coverage_count}").classes(
-                                        "text-2xl font-bold text-orange-600"
+                                        "text-2xl font-bold robin-text-caution"
                                     )
 
                                 with ui.row().classes(
-                                    "w-full items-center justify-between p-3 bg-purple-50 rounded"
+                                    "w-full items-center justify-between p-3 robin-bg-violet rounded"
                                 ):
                                     ui.label("Total Pathogenic Variants").classes(
-                                        "text-base font-medium text-gray-700"
+                                        "text-base font-medium robin-text-muted"
                                     )
                                     ui.label(
                                         f"{metadata.get('total_variants_found', 0):,}"
-                                    ).classes("text-2xl font-bold text-purple-600")
+                                    ).classes("text-2xl font-bold robin-text-violet")
 
                         # Gene list with quick stats
                         with ui.card().classes("w-full"):
@@ -6880,7 +6861,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
 
                     except Exception as e:
                         ui.label(f"Error displaying gene overview: {e}").classes(
-                            "text-sm text-red-500"
+                            "text-sm robin-text-error"
                         )
                         import traceback
 
@@ -6900,7 +6881,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
 
                         if not high_coverage_genes:
                             ui.label("No genes with high coverage variants found.").classes(
-                                "text-sm text-gray-500"
+                                "text-sm robin-text-muted"
                             )
                             return
 
@@ -6921,7 +6902,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                                 with ui.row().classes("w-full gap-3 mb-2"):
                                     with ui.card().classes("flex-1"):
                                         ui.label("Mean Coverage").classes(
-                                            "text-sm text-gray-600"
+                                            "text-sm robin-text-muted"
                                         )
                                         ui.label(
                                             f"{coverage_stats.get('mean_coverage', 0):.1f}x"
@@ -6929,15 +6910,15 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
 
                                     with ui.card().classes("flex-1"):
                                         ui.label("High Coverage Variants").classes(
-                                            "text-sm text-gray-600"
+                                            "text-sm robin-text-muted"
                                         )
                                         ui.label(
                                             f"{summary.get('high_coverage_variants', 0)}"
-                                        ).classes("text-lg font-bold text-green-600")
+                                        ).classes("text-lg font-bold robin-text-success")
 
                                     with ui.card().classes("flex-1"):
                                         ui.label("Total Variants").classes(
-                                            "text-sm text-gray-600"
+                                            "text-sm robin-text-muted"
                                         )
                                         ui.label(
                                             f"{summary.get('total_variants', 0)}"
@@ -7048,11 +7029,11 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                                         if len(high_cov_variants) > 20:
                                             ui.label(
                                                 f"Showing first 20 of {len(high_cov_variants)} high coverage variants"
-                                            ).classes("text-xs text-gray-500 mt-2")
+                                            ).classes("text-xs robin-text-muted mt-2")
 
                     except Exception as e:
                         ui.label(f"Error displaying high coverage genes: {e}").classes(
-                            "text-sm text-red-500"
+                            "text-sm robin-text-error"
                         )
                         import traceback
 
@@ -7076,7 +7057,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                         if not low_coverage_genes:
                             ui.label(
                                 "No genes with only low coverage variants found."
-                            ).classes("text-sm text-gray-500")
+                            ).classes("text-sm robin-text-muted")
                             return
 
                         ui.label(
@@ -7142,7 +7123,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
 
                     except Exception as e:
                         ui.label(f"Error displaying low coverage genes: {e}").classes(
-                            "text-sm text-red-500"
+                            "text-sm robin-text-error"
                         )
                         import traceback
 
@@ -7187,44 +7168,44 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                                     # Linear layout for gene stats
                                     with ui.column().classes("w-full gap-3"):
                                         with ui.row().classes(
-                                            "w-full items-center justify-between p-3 bg-blue-50 rounded"
+                                            "w-full items-center justify-between p-3 robin-bg-info rounded"
                                         ):
                                             ui.label("Mean Coverage").classes(
-                                                "text-base font-medium text-gray-700"
+                                                "text-base font-medium robin-text-muted"
                                             )
                                             ui.label(
                                                 f"{coverage_stats.get('mean_coverage', 0):.1f}x"
-                                            ).classes("text-2xl font-bold text-blue-600")
+                                            ).classes("text-2xl font-bold robin-text-info")
 
                                         with ui.row().classes(
-                                            "w-full items-center justify-between p-3 bg-purple-50 rounded"
+                                            "w-full items-center justify-between p-3 robin-bg-violet rounded"
                                         ):
                                             ui.label("Total Variants").classes(
-                                                "text-base font-medium text-gray-700"
+                                                "text-base font-medium robin-text-muted"
                                             )
                                             ui.label(
                                                 f"{summary.get('total_variants', 0)}"
-                                            ).classes("text-2xl font-bold text-purple-600")
+                                            ).classes("text-2xl font-bold robin-text-violet")
 
                                         with ui.row().classes(
-                                            "w-full items-center justify-between p-3 bg-green-50 rounded"
+                                            "w-full items-center justify-between p-3 robin-bg-success rounded"
                                         ):
                                             ui.label(
                                                 "High Coverage Variants (≥10x)"
-                                            ).classes("text-base font-medium text-gray-700")
+                                            ).classes("text-base font-medium robin-text-muted")
                                             ui.label(
                                                 f"{summary.get('high_coverage_variants', 0)}"
-                                            ).classes("text-2xl font-bold text-green-600")
+                                            ).classes("text-2xl font-bold robin-text-success")
 
                                         with ui.row().classes(
-                                            "w-full items-center justify-between p-3 bg-orange-50 rounded"
+                                            "w-full items-center justify-between p-3 robin-bg-caution rounded"
                                         ):
                                             ui.label(
                                                 "Low Coverage Variants (<10x)"
-                                            ).classes("text-base font-medium text-gray-700")
+                                            ).classes("text-base font-medium robin-text-muted")
                                             ui.label(
                                                 f"{summary.get('low_coverage_variants', 0)}"
-                                            ).classes("text-2xl font-bold text-orange-600")
+                                            ).classes("text-2xl font-bold robin-text-caution")
 
                                 # Variants table
                                 if variants:
@@ -7349,7 +7330,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                                             ).classes("w-full")
                                 else:
                                     ui.label("No variants found for this gene.").classes(
-                                        "text-sm text-gray-500"
+                                        "text-sm robin-text-muted"
                                     )
 
                         # Initial display
@@ -7360,7 +7341,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
 
                     except Exception as e:
                         ui.label(f"Error displaying gene details: {e}").classes(
-                            "text-sm text-red-500"
+                            "text-sm robin-text-error"
                         )
                         import traceback
 
@@ -7406,7 +7387,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                     lga_files_status.set_text(
                         " Missing target.bam - run target analysis first"
                     )
-                    lga_files_status.classes(replace="text-xs text-red-500")
+                    lga_files_status.classes(replace="text-xs robin-text-error")
                     lga_analysis_button.disable()
                     return False
 
@@ -7414,7 +7395,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                     lga_files_status.set_text(
                         " Missing targets_exceeding_threshold.bed - run target analysis first"
                     )
-                    lga_files_status.classes(replace="text-xs text-red-500")
+                    lga_files_status.classes(replace="text-xs robin-text-error")
                     lga_analysis_button.disable()
                     return False
 
@@ -7427,24 +7408,24 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                         lga_files_status.set_text(
                             "BED file is empty - no regions exceed threshold"
                         )
-                        lga_files_status.classes(replace="text-xs text-yellow-500")
+                        lga_files_status.classes(replace="text-xs robin-text-warning")
                         lga_analysis_button.disable()
                         return False
                     else:
                         lga_files_status.set_text("All required files available")
-                        lga_files_status.classes(replace="text-xs text-green-500")
+                        lga_files_status.classes(replace="text-xs robin-text-success")
                         lga_analysis_button.enable()
                         return True
 
                 except Exception as e:
                     lga_files_status.set_text(f" Error reading BED file: {e}")
-                    lga_files_status.classes(replace="text-xs text-red-500")
+                    lga_files_status.classes(replace="text-xs robin-text-error")
                     lga_analysis_button.disable()
                     return False
 
             except Exception as e:
                 lga_files_status.set_text(f" Error checking files: {e}")
-                lga_files_status.classes(replace="text-xs text-red-500")
+                lga_files_status.classes(replace="text-xs robin-text-error")
                 lga_analysis_button.disable()
                 return False
 
@@ -7494,7 +7475,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                 # Update UI state
                 lga_analysis_button.disable()
                 lga_status_label.set_text("Starting lightweight variant analysis...")
-                lga_status_label.classes(replace="text-sm text-blue-600")
+                lga_status_label.classes(replace="text-sm robin-text-info")
 
                 print(" GUI: Starting lightweight variant analysis...")
 
@@ -7614,7 +7595,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                             try:
                                 lga_status_label.set_text(lga_status["message"])
                                 lga_status_label.classes(
-                                    replace="text-sm text-green-600"
+                                    replace="text-sm robin-text-success"
                                 )
                                 lga_analysis_button.enable()
                                 lga_analysis_button.set_text("Rerun Variant Analysis")
@@ -7628,7 +7609,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                                 lga_status_label.set_text(
                                     f"Lightweight variant analysis failed: {lga_status['error']}"
                                 )
-                                lga_status_label.classes(replace="text-sm text-red-600")
+                                lga_status_label.classes(replace="text-sm robin-text-error")
                                 lga_analysis_button.enable()
                             except Exception as e:
                                 print(f" Error updating UI: {e}")
@@ -7658,7 +7639,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                     lga_status_label.set_text(
                         "Failed to start lightweight variant analysis"
                     )
-                    lga_status_label.classes(replace="text-sm text-red-600")
+                    lga_status_label.classes(replace="text-sm robin-text-error")
 
             except Exception as e:
                 ui.notify(
@@ -7668,7 +7649,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                 lga_status_label.set_text(
                     "Error triggering lightweight variant analysis"
                 )
-                lga_status_label.classes(replace="text-sm text-red-600")
+                lga_status_label.classes(replace="text-sm robin-text-error")
 
     # Helpers
     def _log_notify(message: str, level: str = "warning", notify: bool = False) -> None:
@@ -8034,7 +8015,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                                 replace=f"text-sm font-medium {q_cls}"
                             )
                             cov_quality_badge.classes(
-                                replace=f"px-2 py-1 rounded {q_bg} {q_cls}"
+                                replace=f"robin-status-badge {q_bg} {q_cls}"
                             )
                         except Exception:
                             pass

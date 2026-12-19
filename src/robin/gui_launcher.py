@@ -3119,13 +3119,13 @@ class GUILauncher:
                                 "max-h-36"
                             )
                         ui.label("Welcome to R.O.B.I.N").classes(
-                            "text-display-small text-slate-900 dark:text-slate-50 "
+                            "text-display-small robin-text "
                             "text-left w-full"
                         )
                         ui.label(
                             "This tool enables real time analysis of data from Oxford Nanopore Technologies sequencers."
                         ).classes(
-                            "text-body-large text-slate-600 dark:text-slate-400 "
+                            "text-body-large robin-text-muted "
                             "text-left w-full"
                         )
 
@@ -3133,12 +3133,12 @@ class GUILauncher:
                 with ui.card().classes("w-full max-w-6xl mx-auto mb-8"):
                     with ui.column().classes("p-6 gap-4"):
                         ui.label("What is R.O.B.I.N?").classes(
-                            "text-headline-medium text-center text-slate-900 dark:text-slate-50"
+                            "text-headline-medium text-center robin-text"
                         )
                         ui.label(
                             "ROBIN (Rapid nanopOre Brain intraoperatIve classificatioN) is a comprehensive bioinformatics workflow system designed for processing and analyzing BAM files. It provides automated preprocessing, multiple analysis pipelines, and real-time monitoring capabilities. It now incorporates LITTLE JOHN (Lightweight Infrastructure for Task Tracking and Logging with Extensible Job Orchestration for High-throughput aNalysis), which handles the heavy lifting behind the scenes."
                         ).classes(
-                            "text-body-large text-slate-600 dark:text-slate-400 text-center"
+                            "text-body-large robin-text-muted text-center"
                         )
 
                         _cta_primary = (
@@ -3212,13 +3212,13 @@ class GUILauncher:
                         "dark:from-slate-900/80 dark:to-[var(--md-surface)]"
                     ):
                         ui.label("Sample tracking").classes(
-                            "text-display-small text-slate-900 dark:text-slate-50"
+                            "text-display-small robin-text"
                         )
                         ui.label(
                             "Tracked nanopore runs and workflow state in one place. "
                             "Use search and origin filters to find a library, then open a sample for analysis."
                         ).classes(
-                            "text-body-large text-slate-600 dark:text-slate-400 max-w-3xl"
+                            "text-body-large robin-text-muted max-w-3xl"
                         )
 
                 # Samples table section — outer column keeps mobile scroll behavior
@@ -3229,12 +3229,12 @@ class GUILauncher:
                         "w-full items-center justify-between flex-wrap gap-3 mb-2"
                     ):
                         ui.label("All tracked samples").classes(
-                            "text-headline-medium text-slate-900 dark:text-slate-50 shrink-0"
+                            "text-headline-medium robin-text shrink-0"
                         )
                         ui.label(
                             "A=Active  P=Pending  T=Total  C=Completed  F=Failed  U=Unfinished"
                         ).classes(
-                            "text-[11px] text-slate-600 dark:text-slate-400 shrink-0"
+                            "text-[11px] robin-text-muted shrink-0"
                         )
                         with ui.row().classes(
                             "gap-2 flex-wrap items-center justify-end min-w-0 flex-1"
@@ -3291,7 +3291,7 @@ class GUILauncher:
                     # update:model-value payloads are not reliably parsed by _extract_event_value)
                     with ui.row().classes(
                         "w-full items-center justify-between gap-2 mb-2 flex-wrap "
-                        "text-slate-700 dark:text-slate-300"
+                        "robin-text-muted"
                     ):
 
                         # Initialize filters model
@@ -3379,10 +3379,10 @@ class GUILauncher:
                     with self.samples_loading_container:
                         ui.spinner(size="lg", color="primary")
                         ui.label("Loading samples…").classes(
-                            "ml-2 text-title-medium text-slate-800 dark:text-slate-100"
+                            "ml-2 text-title-medium robin-text"
                         )
                         ui.label("This may take a moment for large directories").classes(
-                            "text-body-small text-slate-500 dark:text-slate-400 mt-2"
+                            "text-body-small robin-text-muted mt-2"
                         )
 
                     # Create a placeholder table that will be updated later
@@ -3600,7 +3600,7 @@ class GUILauncher:
       size=\"12px\"
       rounded
       class=\"q-mb-xs\" />
-    <div class=\"text-center text-[10px] text-slate-600 dark:text-slate-400\">
+    <div class=\"text-center text-[10px] robin-text-muted\">
       {{ props.row.files_processed || 0 }}/{{ props.row.files_seen || 0 }} jobs
     </div>
   </div>
@@ -3634,7 +3634,7 @@ class GUILauncher:
         boxShadow: '0 0 0 2px rgba(148,163,184,0.15)'
       }\" />
     <div
-      class=\"text-[10px] text-slate-700 dark:text-slate-200\"
+      class=\"text-[10px] robin-text-muted\"
       style=\"white-space: nowrap; overflow: hidden; text-overflow: ellipsis;\"
       :title=\"props.row.pipeline_detail ? (props.row.pipeline_status + ' - ' + props.row.pipeline_detail) : (props.row.pipeline_status || 'Idle')\"
     >
@@ -3688,7 +3688,7 @@ class GUILauncher:
                                 """
 <q-th :props="props">
   <div class="column items-center q-gutter-xs">
-    <span class="text-caption text-slate-500">All</span>
+    <span class="text-caption robin-text-muted">All</span>
     <q-checkbox
       dense
       size="sm"
@@ -3900,7 +3900,7 @@ class GUILauncher:
                                         f"{n} sample(s) will be processed one after another "
                                         "(same as triggering SNP manually each time). "
                                         "This may take a long time overall."
-                                    ).classes("text-sm text-gray-600 mb-4")
+                                    ).classes("text-sm robin-text-muted mb-4")
                                     with ui.row().classes("justify-end gap-2 flex-wrap"):
                                         ui.button(
                                             "Cancel",
@@ -3998,7 +3998,7 @@ class GUILauncher:
                                                 f"{n} sample(s) will be processed one after another. "
                                                 "This can take a long time overall."
                                             ).classes(
-                                                "text-sm text-gray-600 mb-4"
+                                                "text-sm robin-text-muted mb-4"
                                             )
                                             with ui.row().classes(
                                                 "justify-end gap-2 flex-wrap"
@@ -4322,7 +4322,7 @@ class GUILauncher:
                                             else ""
                                         )
                                     ).classes(
-                                        "text-sm font-medium text-gray-700 mt-4"
+                                        "text-sm font-medium robin-text-muted mt-4"
                                     )
 
                             dialog_result = await dialog
@@ -4371,7 +4371,7 @@ class GUILauncher:
                                     )
 
                                     ui.label(f"Exporting {num_selected} report(s)").classes(
-                                        "text-sm font-medium text-gray-700 mb-4"
+                                        "text-sm font-medium robin-text-muted mb-4"
                                     )
 
                                     # Report type and output displays
@@ -4397,14 +4397,14 @@ class GUILauncher:
                                     with ui.column().classes("w-full"):
                                         for sid in selected_ids:
                                             with ui.column().classes("mb-3 w-full"):
-                                                ui.label(sid).classes("text-xs font-medium text-gray-700 mb-1")
+                                                ui.label(sid).classes("text-xs font-medium robin-text-muted mb-1")
                                                 progress_bar = ui.linear_progress(0.0).classes("mb-1")
-                                                progress_label = ui.label("Waiting...").classes("text-xs text-gray-500")
+                                                progress_label = ui.label("Waiting...").classes("text-xs robin-text-muted")
                                                 sample_progress_bars[sid] = progress_bar
                                                 sample_progress_labels[sid] = progress_label
 
                                     # Messages container - use label with newlines for multiple messages
-                                    messages_label = ui.label("").classes("text-xs text-gray-500")
+                                    messages_label = ui.label("").classes("text-xs robin-text-muted")
 
                                     # Track messages
                                     progress_updates = queue.Queue()
@@ -5185,7 +5185,7 @@ class GUILauncher:
             if not encrypted:
                 ui.label(
                     "No identifier manifest found for this sample, or it has no encrypted fields."
-                ).classes("text-sm text-amber-700 mb-4")
+                ).classes("text-sm robin-text-warning mb-4")
                 ui.button("Close", on_click=dialog.close).props(
                     "color=primary no-caps outline"
                 ).classes("mt-2")
@@ -5223,7 +5223,7 @@ class GUILauncher:
                             ui.label(plain or "—").classes("mb-2")
                     except InvalidToken:
                         ui.label("Incorrect date of birth. Please try again.").classes(
-                            "text-red-600 dark:text-red-400"
+                            "robin-text-error"
                         )
 
             with ui.row().classes("w-full gap-2 mt-2 flex-wrap"):
@@ -5357,7 +5357,7 @@ class GUILauncher:
 
                     # Run name below buttons
                     ui.label(f"Exporting data for run: {sample_id}").classes(
-                        "text-sm font-medium text-gray-700 mt-4"
+                        "text-sm font-medium robin-text-muted mt-4"
                     )
 
             dialog_result = await dialog
@@ -5429,7 +5429,7 @@ class GUILauncher:
 
                     # Run name
                     ui.label(f"Exporting data for run: {sample_id}").classes(
-                        "text-sm font-medium text-gray-700 mb-4"
+                        "text-sm font-medium robin-text-muted mb-4"
                     )
 
                     # Report type and output displays
@@ -5453,11 +5453,11 @@ class GUILauncher:
 
                     # Progress text
                     progress_text = ui.label("Preparing...").classes(
-                        "text-xs text-gray-600 text-center mb-2"
+                        "text-xs robin-text-muted text-center mb-2"
                     )
 
                     # Messages container - use label with newlines for multiple messages
-                    messages_label = ui.label("").classes("text-xs text-gray-500")
+                    messages_label = ui.label("").classes("text-xs robin-text-muted")
 
                     # Track messages
                     progress_updates = queue.Queue()
@@ -5862,17 +5862,17 @@ class GUILauncher:
                     "w-full max-w-lg mx-auto items-center justify-center p-5 gap-2"
                 ):
                     ui.label(f"Unknown sample").classes(
-                        "text-headline-medium text-slate-900 dark:text-slate-50"
+                        "text-headline-medium robin-text"
                     )
                     ui.label(sample_id).classes(
-                        "text-display-small text-red-600 dark:text-rose-400 font-mono"
+                        "text-display-small robin-text-error font-mono"
                     )
                     ui.label(
                         "This library ID has not been seen yet in the current session."
-                    ).classes("text-body-medium text-slate-600 dark:text-slate-400 text-center")
+                    ).classes("text-body-medium robin-text-muted text-center")
                     ui.label(
                         "Redirecting to sample list…"
-                    ).classes("text-body-small text-slate-500 dark:text-slate-500 mt-1")
+                    ).classes("text-body-small robin-text-muted mt-1")
                     ui.button(
                         "Back to samples", on_click=lambda: ui.navigate.to("/live_data")
                     ).props("color=primary").classes("rounded-lg mt-2")
@@ -5931,32 +5931,32 @@ class GUILauncher:
                         with ui.column().classes("gap-3 min-w-0 w-full md:flex-1"):
                             # Anchor: Manrope ExtraBold — break-words, not break-all (mid-word splits)
                             ui.label(sample_id).classes(
-                                "text-display-small font-extrabold text-slate-900 "
-                                "dark:text-slate-50 break-words w-full min-w-0"
+                                "text-display-small font-extrabold robin-text "
+                                "break-words w-full min-w-0"
                             )
                             # Data labels: Inter semibold; values: JetBrains Mono (§2.2)
                             with ui.column().classes("gap-1.5"):
                                 with ui.row().classes("items-baseline gap-2 flex-wrap"):
                                     ui.label("Library ID").classes(
-                                        "text-label-medium text-slate-500 dark:text-slate-400"
+                                        "text-label-medium robin-text-muted"
                                     )
                                     ui.label(sample_id).classes(
-                                        "text-body-small text-mono text-slate-800 "
-                                        "dark:text-slate-200 break-words"
+                                        "text-body-small text-mono robin-text "
+                                        "break-words"
                                     )
                                 if test_id:
                                     with ui.row().classes("items-baseline gap-2 flex-wrap"):
                                         ui.label("Test ID").classes(
-                                            "text-label-medium text-slate-500 dark:text-slate-400"
+                                            "text-label-medium robin-text-muted"
                                         )
                                         ui.label(test_id).classes(
-                                            "text-body-small text-mono text-slate-800 "
-                                            "dark:text-slate-200 break-words"
+                                            "text-body-small text-mono robin-text "
+                                            "break-words"
                                         )
                             ui.label(
                                 "Classification, coverage, and analysis modules below."
                             ).classes(
-                                "text-body-medium text-slate-600 dark:text-slate-400"
+                                "text-body-medium robin-text-muted"
                             )
                             ui.button(
                                 "View sample identifiers",
@@ -5996,10 +5996,10 @@ class GUILauncher:
                         with loading_container:
                             ui.spinner("bars", size="4em", color="primary").classes("mb-4")
                             ui.label("Loading sample data…").classes(
-                                "text-title-medium text-slate-800 dark:text-slate-100"
+                                "text-title-medium robin-text"
                             )
                             ui.label("This may take a moment for large datasets").classes(
-                                "text-body-small text-slate-500 dark:text-slate-400"
+                                "text-body-small robin-text-muted"
                             )
 
                         # Content container that will be shown when data is ready
@@ -6069,11 +6069,11 @@ class GUILauncher:
                             with ui.row().classes("items-center gap-3"):
                                 ui.spinner(size="md", color="primary")
                                 ui.label("Loading analysis sections…").classes(
-                                    "text-body-medium text-slate-700 dark:text-slate-200"
+                                    "text-body-medium robin-text-muted"
                                 )
                             ui.label(
                                 "This can take a moment for large datasets."
-                            ).classes("text-body-small text-slate-500 dark:text-slate-400 mt-2")
+                            ).classes("text-body-small robin-text-muted mt-2")
 
                         analysis_container = ui.column().classes("w-full gap-2")
 
@@ -6598,15 +6598,15 @@ class GUILauncher:
                     "w-full max-w-lg mx-auto items-center justify-center p-5 gap-2"
                 ):
                     ui.label("Unknown sample").classes(
-                        "text-headline-medium text-slate-900 dark:text-slate-50"
+                        "text-headline-medium robin-text"
                     )
                     ui.label(sample_id).classes(
-                        "text-display-small text-red-600 dark:text-rose-400 font-mono"
+                        "text-display-small robin-text-error font-mono"
                     )
                     ui.label(
                         "This library ID has not been seen yet in the current session."
                     ).classes(
-                        "text-body-medium text-slate-600 dark:text-slate-400 text-center"
+                        "text-body-medium robin-text-muted text-center"
                     )
                     ui.button(
                         "Back to sample",
@@ -6726,25 +6726,25 @@ class GUILauncher:
                                 if sample_dir:
                                     with ui.row().classes("items-center gap-1 min-w-0"):
                                         ui.icon("folder_open", size="xs").classes(
-                                            "text-emerald-600 dark:text-emerald-400"
+                                            "robin-text-success"
                                         )
                                         ui.label("Output").classes(
-                                            "text-label-small text-slate-500 dark:text-slate-400"
+                                            "text-label-small robin-text-muted"
                                         )
                                         ui.label(str(sample_dir)).classes(
-                                            "text-body-small text-mono text-slate-700 "
-                                            "dark:text-slate-300 break-all"
+                                            "text-body-small text-mono robin-text-muted "
+                                            "break-all"
                                         )
                                 if self.center:
                                     with ui.row().classes("items-center gap-1"):
                                         ui.icon("hub", size="xs").classes(
-                                            "text-emerald-600 dark:text-emerald-400"
+                                            "robin-text-success"
                                         )
                                         ui.label("Center").classes(
-                                            "text-label-small text-slate-500 dark:text-slate-400"
+                                            "text-label-small robin-text-muted"
                                         )
                                         ui.label(str(self.center)).classes(
-                                            "text-body-small text-slate-700 dark:text-slate-300"
+                                            "text-body-small robin-text-muted"
                                         )
                             ui.button(
                                 "View sample identifiers",
@@ -6942,14 +6942,14 @@ class GUILauncher:
                         "dark:from-slate-900/80 dark:to-[var(--md-surface)]"
                     ):
                         ui.label("Sequencer control").classes(
-                            "text-display-small text-slate-900 dark:text-slate-50"
+                            "text-display-small robin-text"
                         )
                         ui.label(
                             "Monitor Oxford Nanopore flow cells, start ROBIN-compliant "
                             "sequencing runs, watch BAM output directories, and stop "
                             "active protocols."
                         ).classes(
-                            "text-body-large text-slate-600 dark:text-slate-400 max-w-3xl"
+                            "text-body-large robin-text-muted max-w-3xl"
                         )
 
                 with ui.column().classes("w-full max-w-7xl mx-auto gap-3"):
