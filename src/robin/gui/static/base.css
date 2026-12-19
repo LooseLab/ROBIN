@@ -31,6 +31,18 @@ textarea {
   outline-offset: 2px;
 }
 
+/* Override Quasar's no-outline utility for keyboard navigation. */
+@layer overrides {
+  :where(button, input, select, textarea, a, [tabindex]):focus-visible {
+    outline: 2px solid var(--robin-brand) !important;
+    outline-offset: 2px;
+  }
+
+  :where(.q-header, .q-footer) :focus-visible {
+    outline-color: var(--shell-chrome-text) !important;
+  }
+}
+
 .robin-technical {
   font-family: var(--font-mono);
   overflow-wrap: anywhere;
@@ -61,7 +73,7 @@ body {
   position: relative;
   margin: 0;
   padding: 0;
-  color-scheme: light dark;
+  color-scheme: inherit;
 }
 
 /* Subtle accent glow (design.md — focus / importance) */
@@ -220,19 +232,6 @@ html::before,
 .texture-lines,
 .texture-grid {
   background: none;
-}
-
-/* Apple HIG: System appearance support */
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-  }
-}
-
-@media (prefers-color-scheme: light) {
-  :root {
-    color-scheme: light;
-  }
 }
 
 /* Apple HIG: Reduced motion support */

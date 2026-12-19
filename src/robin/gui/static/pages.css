@@ -63,6 +63,7 @@
 .sample-primary-action.q-btn:hover,
 .sample-primary-action.q-btn:focus-visible {
   background: var(--md-secondary) !important;
+  color: var(--md-on-secondary) !important;
   box-shadow: 0 4px 12px rgb(15 23 42 / 0.18);
   transform: translateY(-1px);
 }

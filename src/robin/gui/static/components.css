@@ -257,13 +257,14 @@ a.robin-button--primary {
 a.robin-button--primary:hover,
 a.robin-button--primary:focus-visible {
   background: var(--md-secondary) !important;
+  color: var(--md-on-secondary) !important;
   box-shadow: var(--elevation-2);
   transform: translateY(-1px);
 }
 
 .robin-button--secondary.q-btn,
 a.robin-button--secondary {
-  color: var(--md-primary) !important;
+  color: var(--md-primary-ink) !important;
   border: 1px solid var(--md-outline) !important;
   background: transparent !important;
 }
@@ -273,7 +274,7 @@ a.robin-button--secondary {
 a.robin-button--secondary:hover,
 a.robin-button--secondary:focus-visible {
   background: var(--md-primary-container) !important;
-  border-color: var(--md-primary) !important;
+  border-color: var(--md-primary-ink) !important;
   box-shadow: var(--elevation-1);
   transform: translateY(-1px);
 }
@@ -281,7 +282,7 @@ a.robin-button--secondary:focus-visible {
 .robin-button--text.q-btn,
 a.robin-button--text {
   min-height: 2.25rem;
-  color: var(--md-primary) !important;
+  color: var(--md-primary-ink) !important;
   font-weight: 600;
 }
 
@@ -363,7 +364,7 @@ a.robin-button--text:focus-visible {
 
 .q-button--outline {
   border: 1px solid var(--md-outline);
-  color: var(--md-primary);
+  color: var(--md-primary-ink);
   background-color: transparent;
 }
 
@@ -415,16 +416,16 @@ a.robin-button--text:focus-visible {
 }
 
 .q-checkbox {
-  color: var(--md-primary);
+  color: var(--md-primary-ink);
 }
 
 .q-radio {
-  color: var(--md-primary);
+  color: var(--md-primary-ink);
 }
 
 /* Apple HIG Switch styling */
 .q-switch {
-  color: var(--md-primary);
+  color: var(--md-primary-ink);
 }
 
 .q-switch__track {
@@ -458,21 +459,24 @@ a.robin-button--text:focus-visible {
 
 /* Apple HIG Progress indicators */
 .q-circular-progress {
-  color: var(--md-primary);
+  color: var(--md-primary-ink);
 }
 
-/* CPU / RAM meters — white on emerald chrome */
+/* Progress values on ordinary surfaces use the surface foreground. */
 .q-circular-progress .q-circular-progress__text,
 .q-circular-progress .q-circular-progress__value {
-  color: var(--md-on-primary) !important;
+  color: var(--md-on-surface) !important;
   font-weight: 600;
   font-size: 13px;
   text-shadow: 0 1px 1px rgba(0, 0, 0, 0.2);
 }
 
-.body--dark .q-circular-progress .q-circular-progress__text,
-.body--dark .q-circular-progress .q-circular-progress__value {
-  color: var(--md-on-primary) !important;
+/* CPU / RAM meters sit on the branded chrome. */
+.q-header .q-circular-progress .q-circular-progress__text,
+.q-header .q-circular-progress .q-circular-progress__value,
+.q-footer .q-circular-progress .q-circular-progress__text,
+.q-footer .q-circular-progress .q-circular-progress__value {
+  color: var(--shell-chrome-text) !important;
 }
 
 /* Override any default positioning that might interfere */
@@ -484,13 +488,13 @@ a.robin-button--text:focus-visible {
 }
 
 .q-spinner {
-  color: var(--md-primary);
+  color: var(--md-primary-ink);
 }
 
 /* Apple HIG Links */
 a:link:not(.browser-window *),
 a:visited:not(.browser-window *) {
-  color: var(--md-primary);
+  color: var(--md-primary-ink);
   text-decoration: none;
   transition: color var(--transition-base);
   border-radius: var(--radius-sm);
@@ -499,7 +503,7 @@ a:visited:not(.browser-window *) {
 
 a:hover:not(.browser-window *),
 a:active:not(.browser-window *) {
-  color: var(--md-primary-container);
+  color: var(--md-on-primary-container);
   background-color: var(--md-primary-container);
   text-decoration: none;
 }
@@ -531,11 +535,9 @@ a:active:not(.browser-window *) {
   background: var(--md-outline);
 }
 
-/* Focus — emerald ring */
-*:focus {
-  outline: none;
+/* Preserve the visible keyboard focus outline from base.css. */
+:focus-visible {
   box-shadow: 0 0 0 3px rgba(var(--md-primary-rgb), 0.28);
-  border-radius: var(--radius-sm);
 }
 
 /* Apple HIG Animation keyframes */
@@ -564,4 +566,20 @@ a:active:not(.browser-window *) {
 
 .scale-in {
   animation: scaleIn 0.3s cubic-bezier(0.25, 0.46, 0.45, 0.94);
+}
+
+/* NiceGUI 4 places Quasar's important utility rules in a CSS layer.
+   Use its earlier overrides layer so themed foregrounds beat text-white. */
+@layer overrides {
+  body:not(.batman-mode) .q-btn.bg-primary {
+    color: var(--md-on-primary) !important;
+  }
+
+  body:not(.batman-mode) .robin-button--primary.q-btn:hover,
+  body:not(.batman-mode) .robin-button--primary.q-btn:focus-visible,
+  body:not(.batman-mode) .sample-primary-action.q-btn:hover,
+  body:not(.batman-mode) .sample-primary-action.q-btn:focus-visible {
+    background: var(--md-secondary) !important;
+    color: var(--md-on-secondary) !important;
+  }
 }

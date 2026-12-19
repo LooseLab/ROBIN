@@ -1,25 +1,13 @@
-/* ROBIN design-token aliases. Keep the existing --md-* tokens as the source
-   of truth while the component styles migrate to names that describe usage. */
-:root {
-  --robin-surface: var(--md-surface);
-  --robin-surface-muted: var(--md-surface-container);
-  --robin-text: var(--md-on-surface);
-  --robin-text-muted: var(--md-on-surface-variant);
-  --robin-border: var(--md-outline);
-  --robin-brand: var(--md-primary);
-  --robin-radius: var(--radius-lg);
-  --robin-spacing-compact: var(--spacing-sm);
-}
-
-
 /**
  * Editorial Bioinformatics — global theme (design.md)
  * Surfaces: slate neutrals + subtle vertical gradients; semantic emerald / red / amber for viz.
  */
 :root {
+  color-scheme: light;
   /* Editorial Bioinformatics — design.md (Professional Lab, light) */
-  --md-primary-rgb: 22, 163, 74; /* Emerald 600 — primary actions & positive signal */
+  --md-primary-rgb: 22, 163, 74; /* Emerald 600 — ROBIN brand */
   --md-primary: #16A34A;
+  --md-primary-ink: #15803D;
   --md-primary-container: #DCFCE7;
   --md-on-primary: #FFFFFF;
   --md-on-primary-container: #14532D;
@@ -43,7 +31,7 @@
   /* Semantic visualization (design.md §4) */
   --semantic-positive: #16A34A;
   --semantic-negative: #DC2626;
-  --semantic-warning: #F59E0B;
+  --semantic-warning: #92400E;
 
   /* Surfaces — white / slate-50 gradient via body */
   --md-surface: #FFFFFF;
@@ -60,13 +48,6 @@
   --md-inverse-surface: #0F172A;
   --md-inverse-on-surface: #F8FAFC;
   --md-inverse-primary: #34D399;
-
-  --color-primary: var(--md-primary);
-  --color-primary-dark: var(--md-secondary);
-  --color-text: var(--md-on-surface);
-  --color-text-light: var(--md-on-surface-variant);
-  --color-background: var(--md-surface);
-  --color-background-dark: var(--md-inverse-surface);
 
   --app-bg-top: #F8FAFC;
   --app-bg-bottom: #FFFFFF;
@@ -85,8 +66,9 @@
   );
 
   /* App shell — emerald header/footer (continuous brand chrome) */
-  --shell-chrome-top: #15803D; /* emerald-700 */
-  --shell-chrome-bottom: #16A34A; /* emerald-600 */
+  --shell-chrome-top: #15803D; /* original emerald-700 */
+  --shell-chrome-bottom: #16A34A; /* original emerald-600 */
+  --shell-chrome-text: #FFFFFF;
   --shell-chrome-edge: rgba(255, 255, 255, 0.14);
 
   /* Typography — Manrope (anchors), Inter (labels/body), JetBrains Mono (technical) */
@@ -148,9 +130,12 @@
 }
 
 /* Midnight Analysis — design.md §5.2 */
+:root.dark,
 .body--dark {
+  color-scheme: dark;
   --md-primary-rgb: 52, 211, 153; /* Emerald 400 */
   --md-primary: #34D399;
+  --md-primary-ink: #34D399;
   --md-primary-container: #064E3B;
   --md-on-primary: #FFFFFF;
   --md-on-primary-container: #D1FAE5;
@@ -195,6 +180,7 @@
 
   --shell-chrome-top: #065f46; /* emerald-800 */
   --shell-chrome-bottom: #047857; /* emerald-700 */
+  --shell-chrome-text: #FFFFFF;
   --shell-chrome-edge: rgba(255, 255, 255, 0.1);
 
   --apple-label-primary: #F8FAFC;
@@ -209,4 +195,25 @@
   --apple-system-grouped-background: #020617;
   --apple-secondary-system-grouped-background: #0F172A;
   --apple-tertiary-system-grouped-background: #1E293B;
+}
+
+/* Resolve aliases at both root and body, where dark and BATMAN overrides apply. */
+:root,
+body {
+  --robin-surface: var(--md-surface);
+  --robin-surface-muted: var(--md-surface-container);
+  --robin-text: var(--md-on-surface);
+  --robin-text-muted: var(--md-on-surface-variant);
+  --robin-border: var(--md-outline);
+  --robin-brand: var(--md-primary);
+  --robin-radius: var(--radius-lg);
+  --robin-spacing-compact: var(--spacing-sm);
+  --color-primary: var(--md-primary);
+  --color-primary-dark: var(--md-secondary);
+  --color-text: var(--md-on-surface);
+  --color-text-light: var(--md-on-surface-variant);
+  --color-background: var(--md-surface);
+  --color-background-dark: var(--md-inverse-surface);
+  /* NiceGUI sets Quasar colours inline on body. The theme owns primary. */
+  --q-primary: var(--md-primary) !important;
 }

@@ -123,6 +123,7 @@
   --batman-card-border: rgba(23, 23, 23, 0.28);
   --md-primary-rgb: 0, 0, 0;
   --md-primary: #000000;
+  --md-primary-ink: #000000;
   --md-primary-container: #FFF9C4;
   --md-on-primary: #FDE311;
   --md-on-primary-container: #000000;
@@ -131,6 +132,7 @@
   --shell-chrome-top: #000000;
   --shell-chrome-bottom: #000000;
   --shell-chrome-edge: #FDE311;
+  --shell-chrome-text: var(--batman-on-black);
   --app-bg-top: #FFF9E6;
   --app-bg-bottom: #FFFCF0;
   --sample-card-gradient-light: linear-gradient(
@@ -150,6 +152,7 @@
   --shell-page-top: #0a0a0a;
   --shell-page-bottom: #141414;
   --md-primary: #000000;
+  --md-primary-ink: #FDE311;
   --md-on-primary: #FDE311;
   --app-bg-top: #0a0a0a;
   --app-bg-bottom: #141414;
@@ -561,4 +564,25 @@
 .body--dark.batman-mode .q-page .q-spinner.text-primary,
 .body--dark.batman-mode .q-page .q-circular-progress.text-primary {
   color: var(--batman-yellow) !important;
+}
+
+/* Preserve BATMAN's existing primary action colours above Quasar utilities. */
+@layer overrides {
+  .batman-mode .q-btn.bg-primary {
+    background-color: var(--batman-black) !important;
+    color: var(--batman-on-black) !important;
+  }
+
+  .batman-mode .q-page .q-btn.bg-primary,
+  .batman-mode .q-header .robin-nav-menu:hover,
+  .batman-mode .q-header .robin-nav-menu:focus-visible {
+    background-color: var(--batman-yellow) !important;
+    color: var(--batman-on-yellow) !important;
+  }
+
+  .batman-mode .q-page .q-btn.bg-primary:hover,
+  .batman-mode .q-page .q-btn.bg-primary:focus-visible {
+    background-color: var(--batman-black) !important;
+    color: var(--batman-on-black) !important;
+  }
 }

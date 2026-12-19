@@ -12,7 +12,7 @@
 
 .robin-shell__chrome {
   background: linear-gradient(135deg, var(--shell-chrome-top), var(--shell-chrome-bottom));
-  color: var(--md-on-primary);
+  color: var(--shell-chrome-text);
 }
 
 .robin-shell__footer {
@@ -46,10 +46,10 @@
 .q-header .text-headline-medium,
 .q-header strong,
 .q-header .q-label {
-  color: var(--md-on-primary) !important;
+  color: var(--shell-chrome-text) !important;
   font-weight: 600;
   line-height: 1.35;
-  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.12);
+  text-shadow: none;
 }
 
 .q-header .text-headline-medium,
@@ -78,19 +78,19 @@
 .body--dark .q-header .q-label,
 .body--dark .q-header .text-headline-medium,
 .body--dark .q-header strong {
-  color: var(--md-on-primary) !important;
+  color: var(--shell-chrome-text) !important;
 }
 
 .q-header a:link:not(.browser-window *),
 .q-header a:visited:not(.browser-window *),
 .q-footer a:link:not(.browser-window *),
 .q-footer a:visited:not(.browser-window *) {
-  color: rgba(255, 255, 255, 0.95) !important;
+  color: var(--shell-chrome-text) !important;
 }
 
 .q-header a:hover:not(.browser-window *),
 .q-footer a:hover:not(.browser-window *) {
-  color: #ffffff !important;
+  color: var(--shell-chrome-text) !important;
   background-color: rgba(255, 255, 255, 0.12) !important;
 }
 
@@ -108,10 +108,10 @@
 
 .q-footer .q-label,
 .q-footer .text-body-small {
-  color: var(--md-on-primary) !important;
+  color: var(--shell-chrome-text) !important;
   font-size: 0.875rem;
   line-height: 1.35;
-  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.12);
+  text-shadow: none;
 }
 
 .q-footer .text-xs,
@@ -130,5 +130,5 @@
 }
 
 .body--dark .q-footer .q-label {
-  color: var(--md-on-primary) !important;
+  color: var(--shell-chrome-text) !important;
 }

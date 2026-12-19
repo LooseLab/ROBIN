@@ -148,7 +148,7 @@ except ImportError:
 
 try:
     from fastapi import Request
-    from fastapi.responses import RedirectResponse, FileResponse
+    from fastapi.responses import RedirectResponse, FileResponse, JSONResponse
     from starlette.middleware.base import BaseHTTPMiddleware
 except ImportError:  # pragma: no cover
     Request = None
@@ -2526,18 +2526,23 @@ class GUILauncher:
                 )
             )
 
-            # Session cookie dark_mode (nicegui.io pattern): available on first HTML response so theme matches paint.
+            # Retain the theme endpoint for older clients. User storage is
+            # authoritative; the cookie is only a legacy fallback.
             if app is not None:
 
                 @app.post("/robin_dark_mode")
                 async def _robin_dark_mode(request: Request):
-                    data = await request.json()
-                    v = data.get("value")
-                    app.storage.browser["dark_mode"] = bool(v)
                     try:
-                        app.storage.user["dark_mode"] = bool(v)
-                    except Exception:
-                        pass
+                        data = await request.json()
+                    except ValueError:
+                        data = None
+                    if not isinstance(data, dict) or not isinstance(data.get("value"), bool):
+                        return JSONResponse(
+                            {"error": "Expected a boolean theme value"}, status_code=400
+                        )
+                    value = theme.set_user_dark_mode(data["value"])
+                    app.storage.browser["dark_mode"] = value
+                    return {"value": value}
 
             @ui.page("/login")
             def login_page(redirect_to: str = "/"):
@@ -5228,38 +5233,10 @@ class GUILauncher:
                 ui.button("Close", on_click=dialog.close).props("flat no-caps outline")
         dialog.open()
 
-    def _create_sample_detail_page(self, sample_id: str):
-        """Create the individual sample detail page."""
-        sample_dir = (
-            Path(self.monitored_directory) / sample_id
-            if self.monitored_directory
-            else None
-        )
-        if sample_dir:
-            self._touch_component_state_key(str(sample_dir))
-            self._prune_component_state_caches()
-        test_id = _get_test_id_from_manifest(sample_dir) if sample_dir else ""
-
-        # Check if this is a page refresh vs navigation
-        # Use browser storage to detect if this is a refresh
-        is_page_refresh = False
-        try:
-            # Check if we have a flag indicating this page was recently loaded
-            if app is not None:
-                last_load_time = app.storage.tab.get(f"sample_{sample_id}_last_load", 0)
-                current_time = time.time()
-                # If last load was very recent (< 2 seconds), it's likely a page refresh
-                is_page_refresh = (current_time - last_load_time) < 2.0
-
-                # Update the last load time
-                app.storage.tab[f"sample_{sample_id}_last_load"] = current_time
-        except Exception:
-            # If storage is not available, assume it's navigation (show loading)
-            is_page_refresh = False
-
-        # Show loading spinner unless it's a page refresh
-        show_loading = not is_page_refresh
-
+    async def _open_sample_report_dialog(
+        self, sample_id: str, sample_dir: Optional[Path]
+    ) -> None:
+        """Share the report export flow between the sample and details pages."""
         async def confirm_report_generation():
             """Show a confirmation dialog before generating the report."""
             if not self._require_export_or_notify():
@@ -5694,6 +5671,84 @@ class GUILauncher:
                 ), once=True)
                 files_to_download.append(None)  # Signal error
 
+        await confirm_report_generation()
+
+    def _render_sample_actions(
+        self,
+        sample_id: str,
+        sample_dir: Optional[Path],
+        *,
+        details: bool = False,
+        show_details: bool = False,
+    ) -> None:
+        """Render the same navigation and export actions on both sample pages."""
+        async def open_report() -> None:
+            await self._open_sample_report_dialog(sample_id, sample_dir)
+
+        with ui.column().classes(
+            "sample-action-panel w-full shrink-0 flex flex-col gap-2 p-2 "
+            "md:w-auto md:min-w-[12rem] md:items-stretch"
+        ):
+            if details or show_details:
+                label = "Back to sample" if details else "More details"
+                path = f"/live_data/{sample_id}"
+                if not details:
+                    path += "/details"
+                ui.button(
+                    label, on_click=lambda: ui.navigate.to(path)
+                ).classes(
+                    "sample-action-button text-title-medium "
+                    "w-full md:w-auto md:min-w-[10rem]"
+                ).props("flat no-caps")
+
+            if self._current_user_can_export():
+                ui.button(
+                    "Generate report", on_click=open_report
+                ).props("color=primary no-caps").classes(
+                    "sample-primary-action px-4 py-2 text-title-medium "
+                    "w-full md:w-auto md:min-w-[10rem]"
+                )
+
+            ui.button(
+                "View audit",
+                on_click=lambda: self._open_sample_audit_dialog(sample_id),
+                icon="history",
+            ).props("flat no-caps outline").classes(
+                "sample-action-button w-full md:w-auto md:min-w-[10rem]"
+            )
+
+    def _create_sample_detail_page(self, sample_id: str):
+        """Create the individual sample detail page."""
+        sample_dir = (
+            Path(self.monitored_directory) / sample_id
+            if self.monitored_directory
+            else None
+        )
+        if sample_dir:
+            self._touch_component_state_key(str(sample_dir))
+            self._prune_component_state_caches()
+        test_id = _get_test_id_from_manifest(sample_dir) if sample_dir else ""
+
+        # Check if this is a page refresh vs navigation
+        # Use browser storage to detect if this is a refresh
+        is_page_refresh = False
+        try:
+            # Check if we have a flag indicating this page was recently loaded
+            if app is not None:
+                last_load_time = app.storage.tab.get(f"sample_{sample_id}_last_load", 0)
+                current_time = time.time()
+                # If last load was very recent (< 2 seconds), it's likely a page refresh
+                is_page_refresh = (current_time - last_load_time) < 2.0
+
+                # Update the last load time
+                app.storage.tab[f"sample_{sample_id}_last_load"] = current_time
+        except Exception:
+            # If storage is not available, assume it's navigation (show loading)
+            is_page_refresh = False
+
+        # Show loading spinner unless it's a page refresh
+        show_loading = not is_page_refresh
+
         async def download_report(state: Dict[str, Any]):
             """Generate and download the report for this sample."""
             generated_files: List[str] = []
@@ -5920,41 +5975,14 @@ class GUILauncher:
                             target_bam_exists = (
                                 target_bam.exists() and target_bam.is_file()
                             )
-                        with ui.column().classes(
-                            "sample-action-panel w-full shrink-0 flex flex-col gap-2 p-2 "
-                            "md:w-auto md:min-w-[12rem] md:items-stretch"
-                        ):
-                            if target_bam_exists:
-                                from robin.gui.config import (
-                                    any_sample_details_visible_for_launcher,
-                                )
+                        show_details = False
+                        if target_bam_exists:
+                            from robin.gui.config import any_sample_details_visible_for_launcher
 
-                                if any_sample_details_visible_for_launcher(self):
-                                    ui.button(
-                                        "More details",
-                                        on_click=lambda: ui.navigate.to(
-                                            f"/live_data/{sample_id}/details"
-                                        ),
-                                    ).classes(
-                                        "sample-action-button text-title-medium "
-                                        "w-full md:w-auto md:min-w-[10rem]"
-                                    ).props("flat no-caps")
-                            if self._current_user_can_export():
-                                ui.button(
-                                    "Generate report",
-                                    on_click=confirm_report_generation,
-                                ).props("color=primary no-caps").classes(
-                                    "sample-primary-action px-4 py-2 text-title-medium "
-                                    "w-full md:w-auto md:min-w-[10rem]"
-                                )
-                            ui.button(
-                                "View audit",
-                                on_click=lambda: self._open_sample_audit_dialog(sample_id),
-                                icon="history",
-                            ).props("flat no-caps outline").classes(
-                                "sample-action-button w-full md:w-auto "
-                                "md:min-w-[10rem]"
-                            )
+                            show_details = any_sample_details_visible_for_launcher(self)
+                        self._render_sample_actions(
+                            sample_id, sample_dir, show_details=show_details
+                        )
                 # Main content area with conditional loading state
                 with ui.column().classes("w-full p-2 md:p-3 gap-2"):
                     if show_loading:
@@ -6726,23 +6754,9 @@ class GUILauncher:
                             ).classes("sample-action-button mt-1 self-start").props(
                                 "flat dense color=primary no-caps"
                             )
-                        with ui.column().classes(
-                            "sample-action-panel shrink-0 self-stretch md:self-start "
-                            "w-full md:w-auto gap-2 p-2"
-                        ):
-                            ui.button(
-                                "View audit",
-                                on_click=lambda: self._open_sample_audit_dialog(sample_id),
-                                icon="history",
-                            ).props("flat no-caps outline").classes(
-                                "sample-action-button w-full md:min-w-[10rem]"
-                            )
-                            ui.button(
-                                "Back to sample",
-                                on_click=lambda: ui.navigate.to(f"/live_data/{sample_id}"),
-                            ).props("color=primary no-caps").classes(
-                                "sample-primary-action w-full md:min-w-[10rem]"
-                            )
+                        self._render_sample_actions(
+                            sample_id, sample_dir, details=True
+                        )
 
                 with ui.column().classes("w-full gap-3 p-2 md:p-3"):
                     with ui.element("div").classes(

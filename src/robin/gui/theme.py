@@ -273,15 +273,21 @@ def _coerce_bool(value: Any, *, default: bool = False) -> bool:
 
 
 def get_user_dark_mode(default: bool = False) -> bool:
-    """Read dark mode state from per-user storage."""
+    """Use the persisted user preference, falling back to legacy browser storage."""
     try:
-        return _coerce_bool(app.storage.user.get("dark_mode", default), default=default)
+        value = app.storage.user.get("dark_mode")
+        if value is not None:
+            return _coerce_bool(value, default=default)
+    except Exception:
+        pass
+    try:
+        return _coerce_bool(app.storage.browser.get("dark_mode"), default=default)
     except Exception:
         return default
 
 
 def set_user_dark_mode(enabled: Any) -> bool:
-    """Write normalized dark mode state into per-user storage."""
+    """Persist the normalized theme preference shared by pages and plots."""
     normalized = _coerce_bool(enabled, default=False)
     try:
         app.storage.user["dark_mode"] = normalized
@@ -291,24 +297,65 @@ def set_user_dark_mode(enabled: Any) -> bool:
 
 
 def _sync_dom_dark_classes(is_dark: bool) -> None:
-    """Keep html.dark and body classes aligned with storage-backed theme state."""
-    js_flag = "true" if bool(is_dark) else "false"
-    js = f"""
-        (() => {{
-            const dark = {js_flag};
-            const html = document.documentElement;
-            const body = document.body;
-            if (html) html.classList.toggle('dark', dark);
-            if (body) {{
-                body.classList.toggle('body--dark', dark);
-                body.classList.toggle('body--light', !dark);
-            }}
-        }})();
+    """Align the root class with the NiceGUI dark-mode value.
+
+    NiceGUI owns Quasar's body classes and native dark-mode state.
     """
+    flag = json.dumps(bool(is_dark))
     try:
-        ui.run_javascript(js, timeout=2.0)
+        ui.run_javascript(
+            f"document.documentElement.classList.toggle('dark', {flag});",
+            timeout=2.0,
+        )
     except Exception:
         pass
+
+
+def _mount_page_theme(*, batphone: bool = False):
+    """Initialize the page before first paint and bind one theme control."""
+    initial = set_user_dark_mode(get_user_dark_mode())
+    flag = json.dumps(initial)
+    # This script runs while the initial HTML is being parsed, before Vue
+    # mounts. CSS root tokens therefore match the persisted preference.
+    ui.add_head_html(
+        f"""<script>
+        document.documentElement.classList.toggle('dark', {flag});
+        document.getElementById('nicegui-color-scheme')?.setAttribute(
+            'content', {flag} ? 'dark' : 'light'
+        );
+        document.addEventListener('DOMContentLoaded', () => {{
+            document.body.classList.toggle('batman-mode', {json.dumps(bool(batphone))});
+        }}, {{once: true}});
+        </script>"""
+    )
+    dark_mode = ui.dark_mode(value=initial)
+
+    def on_change(event: events.ValueChangeEventArguments) -> None:
+        enabled = set_user_dark_mode(event.value)
+        _sync_dom_dark_classes(enabled)
+
+    dark_mode.on_value_change(on_change)
+
+    def sync_from_storage() -> None:
+        # A different tab can change the same persisted preference. Update
+        # NiceGUI itself so Quasar components and the switch stay aligned.
+        current = get_user_dark_mode()
+        if dark_mode.value != current:
+            dark_mode.set_value(current)
+
+    def on_connect() -> None:
+        sync_from_storage()
+        _sync_dom_dark_classes(bool(dark_mode.value))
+        _sync_dom_batman_classes(batphone)
+
+    try:
+        ui.context.client.on_connect(on_connect)
+    except Exception:
+        pass
+    # Retain a lightweight preference check for other tabs. No DOM update
+    # or persistence request is issued while the preference is unchanged.
+    client_timer(1.0, sync_from_storage, active=True)
+    return dark_mode
 
 
 def _sync_dom_batman_classes(enabled: bool) -> None:
@@ -327,13 +374,6 @@ def _sync_dom_batman_classes(enabled: bool) -> None:
         ui.run_javascript(js, timeout=2.0)
     except Exception:
         pass
-
-
-def _batman_mode_active() -> bool:
-    try:
-        return bool(app.storage.general.get("batman_mode", False))
-    except Exception:
-        return False
 
 
 def get_imagefile():
@@ -926,13 +966,11 @@ def frame(
             app.storage.general["batman_mode"] = True
         except Exception:
             pass
-        _sync_dom_batman_classes(True)
     else:
         try:
             app.storage.general["batman_mode"] = False
         except Exception:
             pass
-        _sync_dom_batman_classes(False)
 
     # Store center in app storage if provided
     if center:
@@ -954,6 +992,7 @@ def frame(
     ui.add_head_html(
         '<script src="https://cdn.jsdelivr.net/npm/igv@3.7.0/dist/igv.min.js"></script>'
     )
+    dark_mode_el = _mount_page_theme(batphone=batphone)
     add_theme_assets()
     ui.add_head_html(HEADER_HTML)
     # Add mobile-specific responsive CSS
@@ -1325,40 +1364,6 @@ def frame(
                 "color=negative no-caps"
             )
 
-    # Normalize persisted value before bindings to avoid string/bool drift.
-    set_user_dark_mode(get_user_dark_mode(default=False))
-    _last_dark_mode_sig: List[Optional[bool]] = [None]
-
-    def _sync_dark_mode_client_classes(*, force: bool = False) -> None:
-        cur = get_user_dark_mode(default=False)
-        if not force and _last_dark_mode_sig[0] == cur:
-            _sync_dom_batman_classes(_batman_mode_active())
-            return
-        _last_dark_mode_sig[0] = cur
-        _sync_dom_dark_classes(cur)
-        _sync_dom_batman_classes(_batman_mode_active())
-
-    def _on_dark_mode_toggle(e: Any) -> None:
-        raw_value = getattr(e, "value", None)
-        if raw_value is None:
-            args = getattr(e, "args", None)
-            if isinstance(args, (list, tuple)):
-                raw_value = args[0] if args else None
-            elif isinstance(args, dict):
-                raw_value = args.get("value", args.get("modelValue", None))
-            else:
-                raw_value = args
-        if raw_value is None:
-            # No explicit payload: keep current persisted state.
-            raw_value = get_user_dark_mode(default=False)
-        set_user_dark_mode(raw_value)
-        _sync_dark_mode_client_classes(force=True)
-
-    # One-shot sync after initial paint + low-frequency drift guard.
-    # Use client_timer (app-scoped) so navigation/clear does not orphan a ui.timer.
-    client_timer(0.1, lambda: _sync_dark_mode_client_classes(force=True), once=True)
-    client_timer(1.0, _sync_dark_mode_client_classes, active=True)
-
     # Create a header with navigation title and menu using M3 styling
     header_classes = "items-center duration-200 p-0 px-2 no-wrap elevation-1"
     if batphone:
@@ -1413,59 +1418,6 @@ def frame(
                                 lambda: ui.navigate.to("/admin"),
                             ).classes("text-body-medium")
                         ui.separator()
-                        def _dark_mode_initial() -> bool:
-                            """Prefer session (browser) storage so initial value matches first paint."""
-                            try:
-                                if "dark_mode" in app.storage.browser:
-                                    return bool(app.storage.browser["dark_mode"])
-                                u = app.storage.user.get("dark_mode")
-                                if u is not None:
-                                    return bool(u)
-                            except Exception:
-                                pass
-                            return False
-
-                        # Drive Quasar from ui.dark_mode; persist via POST (session cookie) like nicegui.io —
-                        # browser storage is available on the initial request; user storage stays in sync for plots.
-                        dark_mode_el = ui.dark_mode(value=_dark_mode_initial())
-
-                        def _persist_dark_mode(
-                            e: events.ValueChangeEventArguments,
-                        ) -> None:
-                            val = bool(e.value)
-                            try:
-                                app.storage.user["dark_mode"] = val
-                            except Exception:
-                                pass
-                            # Session must be updated via a new request (see NiceGUI app.storage.browser docs).
-                            body = json.dumps({"value": val})
-                            ui.run_javascript(
-                                f"""
-                                fetch('/robin_dark_mode', {{
-                                    method: 'POST',
-                                    headers: {{'Content-Type': 'application/json'}},
-                                    body: {json.dumps(body)},
-                                }});
-                                """
-                            )
-
-                        def _sync_dark_mode_from_storage() -> None:
-                            try:
-                                if "dark_mode" in app.storage.browser:
-                                    want = bool(app.storage.browser["dark_mode"])
-                                else:
-                                    want = bool(app.storage.user.get("dark_mode"))
-                                if bool(dark_mode_el.value) != want:
-                                    dark_mode_el.set_value(want)
-                            except Exception:
-                                pass
-
-                        dark_mode_el.on_value_change(_persist_dark_mode)
-                        try:
-                            ui.context.client.on_connect(_sync_dark_mode_from_storage)
-                        except Exception:
-                            pass
-
                         ui.switch("Dark Mode").classes("ml-4 bg-transparent").props(
                             'color="primary"'
                         ).bind_value(dark_mode_el)
