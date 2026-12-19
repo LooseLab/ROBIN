@@ -10,49 +10,55 @@ from typing import Dict, Tuple, Any
 # Confidence thresholds for different classifiers
 CLASSIFIER_CONFIDENCE_THRESHOLDS: Dict[str, Dict[str, float]] = {
     "sturgeon": {
-        "high": 95.0,
-        "medium": 80.0,
+        "high": 0.95,
+        "medium": 0.80,
+        "low": 0.0,
+    },
+    "sturgeon_v2": {
+        # Same published Sturgeon bands until a v2-specific operating point is set.
+        "high": 0.95,
+        "medium": 0.80,
         "low": 0.0,
     },
     "nanodx": {
-        "high": 50.0,
-        "medium": 25.0,
+        "high": 0.50,
+        "medium": 0.25,
         "low": 0.0,
     },
     "pannanodx": {
-        "high": 50.0,
-        "medium": 25.0,
+        "high": 0.50,
+        "medium": 0.25,
         "low": 0.0,
     },
     "random_forest": {
-        "high": 85.0,
-        "medium": 65.0,
+        "high": 0.85,
+        "medium": 0.65,
         "low": 0.0,
     },
     "marlin": {
-        "high": 80.0,
-        "medium": 50.0,
+        "high": 0.80,
+        "medium": 0.50,
         "low": 0.0,
     },
     "lamprey": {
         # Same tiers as Sturgeon (research/evaluation classifier)
-        "high": 95.0,
-        "medium": 80.0,
+        "high": 0.95,
+        "medium": 0.80,
         "low": 0.0,
     },
     "tucan": {
         # Paper confident-call threshold (CFT) is ≥ 0.7
-        "high": 70.0,
-        "medium": 50.0,
+        "high": 0.70,
+        "medium": 0.50,
         "low": 0.0,
     },
 }
 
 # Default thresholds (fallback)
 DEFAULT_CONFIDENCE_THRESHOLDS = {
-    "high": 80.0,
-    "medium": 50.0,
-    "low": 20.0,
+    "high": 0.80,
+    "medium": 0.50,
+    "low": 0.20,
 }
 
 def get_confidence_level(classifier: str, confidence: float) -> str:
@@ -61,7 +67,7 @@ def get_confidence_level(classifier: str, confidence: float) -> str:
     
     Args:
         classifier: Name of the classifier (e.g., 'sturgeon', 'nanodx')
-        confidence: Confidence value as percentage (0-100)
+        confidence: Confidence value as a fraction (0-1)
     
     Returns:
         Confidence level string ('High confidence', 'Medium confidence', etc.)
@@ -82,7 +88,7 @@ def get_confidence_level(classifier: str, confidence: float) -> str:
 
 def get_confidence_ui_tier(classifier: str, confidence: float) -> str:
     """
-    Map confidence percentage (0–100) to 'high', 'medium', or 'low' for UI bars and badges.
+    Map confidence fraction (0–1) to 'high', 'medium', or 'low' for UI bars and badges.
 
     Uses the same thresholds as get_confidence_level (CLASSIFIER_CONFIDENCE_THRESHOLDS /
     DEFAULT_CONFIDENCE_THRESHOLDS). Bands below ``medium`` map to ``low`` (including
@@ -109,16 +115,13 @@ def get_confidence_status(classifier: str, confidence: float) -> tuple[str, str]
     Returns:
         Tuple of (status, color_hex) where status is 'High', 'Medium', or 'Low'
     """
-    # Convert to percentage for threshold comparison
-    confidence_percent = confidence * 100
-    
     thresholds = CLASSIFIER_CONFIDENCE_THRESHOLDS.get(
         classifier, DEFAULT_CONFIDENCE_THRESHOLDS
     )
     
-    if confidence_percent >= thresholds["high"]:
+    if confidence >= thresholds["high"]:
         return "High", "#059669"  # Green
-    elif confidence_percent >= thresholds["medium"]:
+    elif confidence >= thresholds["medium"]:
         return "Medium", "#D97706"  # Amber
     else:
         return "Low", "#DC2626"  # Red
