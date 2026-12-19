@@ -21,42 +21,16 @@ CLINVAR_TBI_NAME = "clinvar.vcf.gz.tbi"
 
 def get_models_directory(project_root: Optional[Path] = None) -> Path:
     """
-    Get the path to the models directory.
-    
-    Uses the models module's DIR constant, which works regardless of
-    where robin is run from since it's based on the installed package location.
+    Directory for ``general.zip`` and the nanoDX weights.
+
+    Files are stored under ``ROBIN_RESOURCES_DIR/models`` (default
+    ``~/.robin/resources/models``), outside the ROBIN package. ``project_root``
+    is accepted for older callers and does not select an in-package path.
     """
-    if project_root is None:
-        try:
-            # Use the models module's DIR constant - this is the most reliable method
-            # as it works regardless of current working directory
-            from robin import models
-            return models.DIR
-        except ImportError:
-            # Fallback: try to find models directory relative to this file
-            # This should only happen in unusual circumstances
-            candidate_roots = [
-                Path(__file__).parent.parent.parent.parent,  # project root
-                Path(__file__).parent.parent.parent,  # src directory
-                Path.cwd(),  # current working directory (fallback)
-            ]
-            
-            for candidate_root in candidate_roots:
-                # Try project_root/src/robin/models first
-                models_dir = candidate_root / "src" / "robin" / "models"
-                if models_dir.exists():
-                    return models_dir
-                
-                # If candidate_root is actually the src directory, try src/robin/models directly
-                models_dir = candidate_root / "robin" / "models"
-                if models_dir.exists():
-                    return models_dir
-            
-            # Final fallback: use current working directory
-            project_root = Path.cwd()
-    
-    models_dir = project_root / "src" / "robin" / "models"
-    return models_dir
+    del project_root
+    from robin.utils.external_resources import get_models_dir
+
+    return get_models_dir()
 
 
 def get_required_models() -> List[Tuple[str, str]]:
@@ -75,23 +49,16 @@ def get_required_models() -> List[Tuple[str, str]]:
 
 def get_resources_directory(project_root: Optional[Path] = None) -> Path:
     """
-    Get the path to the robin resources directory.
+    Directory for the ClinVar VCF and tabix index.
 
-    Uses a file-relative strategy to avoid importing `robin` (which may import
-    optional heavy dependencies).
+    Files are stored under ``ROBIN_RESOURCES_DIR/clinvar`` (default
+    ``~/.robin/resources/clinvar``), outside the ROBIN package. ``project_root``
+    is accepted for older callers and does not select an in-package path.
     """
+    del project_root
+    from robin.utils.clinvar_manager import get_resources_dir
 
-    # This file is src/robin/utils/model_checker.py
-    # -> project root is src/robin/.. (or use `project_root` if provided)
-    if project_root is None:
-        this_file = Path(__file__).resolve()
-        # .../src/robin/utils/model_checker.py -> .../src/robin
-        robin_dir = this_file.parent.parent
-        resources_dir = robin_dir / "resources"
-        return resources_dir
-
-    # Provided project_root strategy (dev / alternate layouts)
-    return project_root / "src" / "robin" / "resources"
+    return get_resources_dir()
 
 
 def check_clinvar_files(resources_dir: Optional[Path] = None) -> Tuple[bool, List[str], List[str]]:

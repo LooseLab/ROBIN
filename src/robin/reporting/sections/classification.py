@@ -18,7 +18,6 @@ import matplotlib
 matplotlib.use("Agg")  # ensure non-interactive backend before importing pyplot
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
-import matplotlib.ticker as mticker
 import seaborn as sns
 import io
 
@@ -61,6 +60,15 @@ def drop_classifier_score_meta_columns(df: pd.DataFrame) -> pd.DataFrame:
 
 class ClassificationSection(ReportSection):
     """Section containing the methylation classification results."""
+
+    @staticmethod
+    def _normalise_scores(df: pd.DataFrame) -> pd.DataFrame:
+        """Return classifier scores as fractions, accepting legacy percent files."""
+        out = df.copy()
+        for column in out.columns:
+            values = pd.to_numeric(out[column], errors="coerce")
+            out[column] = values.where(values <= 1.0, values / 100.0)
+        return out
 
     def _create_empty_plot_buffer(self):
         """Create a minimal valid PNG buffer for empty plots."""
@@ -113,14 +121,10 @@ class ClassificationSection(ReportSection):
                 logger.warning(f"Empty dataframe for {classifier_name} time series plot")
                 return self._create_empty_plot_buffer()
 
-            # Convert confidence values to percentages if not already
-            if (
-                classifier_name != "Random Forest"
-            ):  # Random Forest is already in percentages
-                df = df * 100
+            df = self._normalise_scores(df)
 
             # Get top 3 classifications (those that exceed 5% at any point) to reduce clutter
-            threshold = 5
+            threshold = 0.05
             above_threshold = df.columns[df.max() > threshold]
             if len(above_threshold) <= 3:
                 top_classes = above_threshold
@@ -195,7 +199,7 @@ class ClassificationSection(ReportSection):
                 # Add title and subtitle (compact for 2x2 grid)
                 fig.suptitle(f"{classifier_name}", y=0.98, fontsize=10, fontweight="bold")
                 ax.set_title(
-                    f"{predicted_class} ({confidence_value:.1f}%)",
+                    f"{predicted_class} ({confidence_value:.2f})",
                     pad=4,
                     fontsize=8,
                 )
@@ -203,11 +207,10 @@ class ClassificationSection(ReportSection):
                 # Format x-axis to show HH:MM
                 ax.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M"))
                 ax.set_xlabel("Time", fontsize=8)
-                ax.set_ylabel("Confidence (%)", fontsize=8)
-                ax.yaxis.set_major_formatter(mticker.PercentFormatter(xmax=100, decimals=0))
+                ax.set_ylabel("Confidence", fontsize=8)
 
                 # Set axis ranges
-                ax.set_ylim(0, 100)
+                ax.set_ylim(0, 1)
 
                 # Legend - seaborn places it automatically; adjust for compact layout
                 ax.legend(
@@ -361,6 +364,7 @@ class ClassificationSection(ReportSection):
         # Dictionary of classifiers and their corresponding files
         classifiers = {
             "Sturgeon": "sturgeon_scores.csv",
+            "Sturgeon v2": "sturgeon_v2_scores.csv",
             "CrossNN": "nanodx_scores.csv",
             "PanCrossNN": "pannanodx_scores.csv",
             "Random Forest": "random_forest_scores.csv",
@@ -404,17 +408,14 @@ class ClassificationSection(ReportSection):
                     top_prediction = last_row.sort_values(ascending=False).head(1)
                     predicted_class = top_prediction.index[0]
                     raw_confidence = float(top_prediction.values[0])
-
-                    # Normalize confidence value
                     confidence_value = (
-                        raw_confidence / 100.0
-                        if name == "Random Forest"
-                        else raw_confidence
+                        raw_confidence / 100.0 if raw_confidence > 1.0 else raw_confidence
                     )
 
                     # Determine confidence level based on classifier using centralized config
                     classifier_key = {
                         "Sturgeon": "sturgeon",
+                        "Sturgeon v2": "sturgeon_v2",
                         "CrossNN": "nanodx",
                         "PanCrossNN": "pannanodx",
                         "Random Forest": "random_forest",
@@ -431,7 +432,7 @@ class ClassificationSection(ReportSection):
                         [
                             name,
                             predicted_class,
-                            f"{confidence_value:.1%}",
+                            f"{confidence_value:.2f}",
                             f'<font color="{status_color}">{confidence_status}</font>',
                         ]
                     )
@@ -485,8 +486,8 @@ class ClassificationSection(ReportSection):
                 classifier, classifier.replace("_", " ").title()
             )
             explanation_lines.append(
-                f"- {display_name}: High (>={thresholds['high']:.0f}%), "
-                f"Medium (>={thresholds['medium']:.0f}%), Low (<{thresholds['medium']:.0f}%)"
+                f"- {display_name}: High (>={thresholds['high']:.2f}), "
+                f"Medium (>={thresholds['medium']:.2f}), Low (<{thresholds['medium']:.2f})"
             )
         explanation_lines.append(
             "Multiple classifiers may provide different results based on their training data and methodology."
@@ -530,7 +531,7 @@ class ClassificationSection(ReportSection):
                     {
                         "Classifier": r[0],
                         "PredictedClass": r[1],
-                        "ConfidencePercent": r[2],
+                        "Confidence": r[2],
                         "Status": _strip_html(r[3]),
                     }
                 )
@@ -573,10 +574,9 @@ class ClassificationSection(ReportSection):
                     # Build detailed table for top 10 predictions
                     detailed_data = [["Predicted Class", "Confidence Score"]]
                     for class_name, score in top_predictions.items():
-                        confidence = (
-                            score / 100.0 if name == "Random Forest" else score
-                        )
-                        detailed_data.append([class_name, f"{confidence:.1%}"])
+                        score_value = float(score)
+                        confidence = score_value / 100.0 if score_value > 1.0 else score_value
+                        detailed_data.append([class_name, f"{confidence:.2f}"])
 
                     detailed_table = self.create_table(
                         detailed_data,
@@ -615,14 +615,13 @@ class ClassificationSection(ReportSection):
                     try:
                         rows = []
                         for class_name, score in top_predictions.items():
-                            confidence = (
-                                score / 100.0 if name == "Random Forest" else score
-                            )
+                            score_value = float(score)
+                            confidence = score_value / 100.0 if score_value > 1.0 else score_value
                             rows.append(
                                 {
                                     "Classifier": name,
                                     "PredictedClass": class_name,
-                                    "ConfidencePercent": f"{confidence:.1%}",
+                                    "Confidence": f"{confidence:.2f}",
                                 }
                             )
                         key = (

@@ -52,7 +52,10 @@ from robin.analysis.cnv_reporting import (
     build_cnv_evidence, evidence_table_rows, EVIDENCE_NOTES, GENE_COLUMNS, DEPTH_COLUMNS,
 )
 from robin.analysis.cnv_regional import load_target_coverage_df
-from robin.analysis.itd_work import load_gene_target_coverage
+from robin.analysis.itd_work import (
+    gene_symbols_from_panel_name,
+    load_gene_target_coverage,
+)
 from robin.classification_config import get_cnv_thresholds
 
 # Same chromosome set as reporting (plotting.py): chr0–chr22, chrX, chrY only
@@ -408,6 +411,31 @@ def _normalise_coverage_to_cnv_axis(
     return float(scale_mean_cnv) * ratio
 
 
+def _coverage_indexed_by_gene_symbol(
+    coverage_by_gene: Dict[str, float],
+) -> Dict[str, float]:
+    """Map each gene symbol to coverage, splitting comma-separated panel names.
+
+    A target named ``CDK4,MIR6759,TSPAN31`` supplies coverage for ``CDK4``.
+    The genome-wide mean still uses one value per target row.
+    """
+    grouped: Dict[str, List[float]] = {}
+    for raw_name, value in coverage_by_gene.items():
+        try:
+            coverage = float(value)
+        except (TypeError, ValueError):
+            continue
+        if not np.isfinite(coverage):
+            continue
+        symbols = gene_symbols_from_panel_name(str(raw_name))
+        if not symbols:
+            token = str(raw_name).strip()
+            symbols = [token] if token else []
+        for symbol in symbols:
+            grouped.setdefault(symbol.casefold(), []).append(coverage)
+    return {symbol: float(np.mean(values)) for symbol, values in grouped.items()}
+
+
 def _build_configured_gene_coverage_points(
     gene_locations: Sequence[Dict[str, Any]],
     *,
@@ -429,6 +457,7 @@ def _build_configured_gene_coverage_points(
     mean_cov = float(np.mean(cov_vals)) if cov_vals else None
     if mean_cov is None:
         return [], None
+    coverage_for_gene = _coverage_indexed_by_gene_symbol(coverage_by_gene)
 
     baseline_y = 0.0 if use_log else float(scale_mean_cnv)
     chrom_stats: Dict[str, Tuple[float, float]] = {}
@@ -438,7 +467,7 @@ def _build_configured_gene_coverage_points(
         chrom = str(row["chrom"])
         if selected == "All" and chrom not in chrom_offsets and chrom not in abs_plot_map:
             continue
-        coverage = cov_lookup.get(gene.casefold())
+        coverage = coverage_for_gene.get(gene.casefold())
         if coverage is None or not np.isfinite(coverage):
             continue
         track = abs_plot_map.get(chrom)
@@ -2167,6 +2196,16 @@ def add_cnv_section(launcher: Any, sample_dir: Path) -> None:
             
             # Try to load the panel-specific BED file
             try:
+                from robin.utils.external_resources import resolve_panel_file
+
+                external = resolve_panel_file(bed_filename)
+                if external is not None:
+                    return pd.read_csv(
+                        external,
+                        sep="\t",
+                        header=None,
+                        names=["chrom", "start_pos", "end_pos", "gene"],
+                    )
                 res_path = importlib_resources.files("robin.resources") / bed_filename
                 if res_path.exists():
                     return pd.read_csv(

@@ -240,6 +240,12 @@ def _classification_section(sample_dir: Path, launcher: Any = None):
                 "confidence_level": "Loading...",
                 "features": 0,
             },
+            "sturgeon_v2": {
+                "classification": "Loading...",
+                "confidence": 0.0,
+                "confidence_level": "Loading...",
+                "features": 0,
+            },
             "nanodx": {
                 "classification": "Loading...",
                 "confidence": 0.0,
@@ -305,6 +311,20 @@ def _classification_section(sample_dir: Path, launcher: Any = None):
                     "psychology",
                     "CNS tumor classification",
                     "sturgeon",
+                )
+
+            # Sturgeon v2 (independent of Sturgeon v1)
+            if "sturgeon_v2" in enabled_classification_steps:
+                sturgeon_v2_data = classification_data.get("sturgeon_v2", {})
+                _create_classification_dashboard_card_with_data(
+                    "Sturgeon v2",
+                    sturgeon_v2_data.get("classification", "Not available"),
+                    sturgeon_v2_data.get("confidence", 0.0),
+                    sturgeon_v2_data.get("confidence_level", "Not available"),
+                    sturgeon_v2_data.get("features", 0),
+                    "psychology",
+                    "CNS tumor classification (v2)",
+                    "sturgeon_v2",
                 )
 
             # CrossNN
@@ -594,8 +614,8 @@ def _create_classification_dashboard_card_with_data(
     anchor_key: str,
 ) -> None:
     """Classification Insight card — design.md §8; click scrolls to detail expansion."""
-    pct = max(0.0, min(100.0, float(confidence)))
-    tier = get_confidence_ui_tier(anchor_key, pct)
+    fraction = max(0.0, min(1.0, float(confidence)))
+    tier = get_confidence_ui_tier(anchor_key, fraction)
 
     def _on_card_click() -> None:
         _scroll_to_classification_detail(anchor_key)
@@ -619,11 +639,11 @@ def _create_classification_dashboard_card_with_data(
             with ui.element("div").classes("classification-insight-track w-full"):
                 ui.element("div").classes(
                     f"classification-insight-bar classification-insight-bar--{tier}"
-                ).style(f"width: {pct}%")
+                ).style(f"width: {fraction * 100.0}%")
             with ui.row().classes(
                 "w-full justify-between items-baseline gap-2 flex-wrap"
             ):
-                ui.label(f"Confidence: {confidence:.1f}%").classes(
+                ui.label(f"Confidence: {fraction:.2f}").classes(
                     "classification-insight-meta"
                 )
                 ui.label(f"Features: {features:,}").classes(
@@ -684,7 +704,7 @@ def _create_classification_card(
         ui.separator().classes().style("border: 1px solid var(--md-primary)")
         labels["classification"] = ui.label(f"Class: {classification}").classes("font-bold text-medium text-blue-600")
         confidence_color = _get_confidence_color(confidence_level)
-        labels["confidence"] = ui.label(f"Confidence: {confidence}%").classes(f"text-sm text-{confidence_color}-600")
+        labels["confidence"] = ui.label(f"Confidence: {confidence}").classes(f"text-sm text-{confidence_color}-600")
         labels["confidence_level"] = ui.label(confidence_level).classes(f"text-sm text-{confidence_color}-600")
         if model:
             ui.label(f"Model: {model}").classes("text-sm text-blue-600")
@@ -1543,7 +1563,8 @@ def _extract_mgmt_data(sample_dir: Path) -> Dict[str, Any]:
             if "pred" in df.columns:
                 try:
                     pred_val = float(df.get("pred", pd.Series([0.0])).iloc[0])
-                    mgmt_data["prediction_score"] = f"{pred_val:.1f}%"
+                    prediction_fraction = pred_val / 100.0 if pred_val > 1.0 else pred_val
+                    mgmt_data["prediction_score"] = f"{prediction_fraction:.2f}"
                 except Exception as e:
                     logging.debug(f"   MGMT: <access denied>: {e}")
                     pass
@@ -1602,6 +1623,12 @@ def _extract_classification_data(
     }
     classification_data = {
         "sturgeon": {
+            "classification": "Not available",
+            "confidence": 0.0,
+            "confidence_level": "Not available",
+            "features": 0,
+        },
+        "sturgeon_v2": {
             "classification": "Not available",
             "confidence": 0.0,
             "confidence_level": "Not available",
@@ -1673,12 +1700,58 @@ def _extract_classification_data(
 
                         classification_data["sturgeon"] = {
                             "classification": best_class,
-                            "confidence": max_score * 100,
-                            "confidence_level": _get_confidence_level(max_score * 100, "sturgeon"),
+                            "confidence": max_score,
+                            "confidence_level": _get_confidence_level(max_score, "sturgeon"),
                             "features": features,
                         }
             except Exception as e:
                 logging.debug(f"   Sturgeon: <access denied>: {e}")
+                pass
+
+        # Extract Sturgeon v2 data. Kept separate from sturgeon_scores.csv.
+        sturgeon_v2_file = sample_dir / "sturgeon_v2_scores.csv"
+        if sturgeon_v2_file.exists():
+            try:
+                with open(sturgeon_v2_file, "r") as f:
+                    reader = csv.DictReader(f)
+                    for row in reader:
+                        features = int(
+                            float(
+                                row.get("covered_cpgs")
+                                or row.get("number_probes")
+                                or row.get("probes")
+                                or 0
+                            )
+                        )
+                        max_score = 0.0
+                        best_class = "Unknown"
+                        skip = {
+                            "timestamp",
+                            "number_probes",
+                            "covered_cpgs",
+                            "probes",
+                        }
+                        for col, value in row.items():
+                            if col in skip:
+                                continue
+                            try:
+                                score = float(value)
+                                if score > max_score:
+                                    max_score = score
+                                    best_class = col
+                            except Exception as e:
+                                logging.debug(f"   Sturgeon v2: {e}")
+                        confidence_fraction = max_score / 100.0 if max_score > 1 else max_score
+                        classification_data["sturgeon_v2"] = {
+                            "classification": best_class,
+                            "confidence": confidence_fraction,
+                            "confidence_level": _get_confidence_level(
+                                confidence_fraction, "sturgeon_v2"
+                            ),
+                            "features": features,
+                        }
+            except Exception as e:
+                logging.debug(f"   Sturgeon v2: <access denied>: {e}")
                 pass
 
         # Extract NanoDX data
@@ -1706,8 +1779,8 @@ def _extract_classification_data(
 
                         classification_data["nanodx"] = {
                             "classification": best_class,
-                            "confidence": max_score * 100,
-                            "confidence_level": _get_confidence_level(max_score * 100, "nanodx"),
+                            "confidence": max_score,
+                            "confidence_level": _get_confidence_level(max_score, "nanodx"),
                             "features": features,
                         }
             except Exception as e:
@@ -1739,8 +1812,8 @@ def _extract_classification_data(
 
                         classification_data["pannanodx"] = {
                             "classification": best_class,
-                            "confidence": max_score * 100,
-                            "confidence_level": _get_confidence_level(max_score * 100, "pannanodx"),
+                            "confidence": max_score,
+                            "confidence_level": _get_confidence_level(max_score, "pannanodx"),
                             "features": features,
                         }
             except Exception as e:
@@ -1789,14 +1862,12 @@ def _extract_classification_data(
 
                         # Some random forest outputs are already in percent (0-100),
                         # while others are fractional (0-1). Normalize to percent.
-                        confidence_percent = (
-                            max_score * 100 if max_score <= 1 else max_score
-                        )
+                        confidence_fraction = max_score / 100.0 if max_score > 1 else max_score
                         classification_data["random_forest"] = {
                             "classification": best_class,
-                            "confidence": confidence_percent,
+                            "confidence": confidence_fraction,
                             "confidence_level": _get_confidence_level(
-                                confidence_percent, "random_forest"
+                                confidence_fraction, "random_forest"
                             ),
                             "features": features,
                         }
@@ -1835,14 +1906,12 @@ def _extract_classification_data(
                                     logging.debug(f"   MARLIN: <access denied>: {e}")
                                     pass
 
-                        confidence_percent = (
-                            max_score * 100 if max_score <= 1 else max_score
-                        )
+                        confidence_fraction = max_score / 100.0 if max_score > 1 else max_score
                         classification_data["marlin"] = {
                             "classification": best_class,
-                            "confidence": confidence_percent,
+                            "confidence": confidence_fraction,
                             "confidence_level": _get_confidence_level(
-                                confidence_percent, "marlin"
+                                confidence_fraction, "marlin"
                             ),
                             "features": features,
                         }
@@ -1884,14 +1953,12 @@ def _extract_classification_data(
                                     best_class = col
                             except Exception as e:
                                 logging.debug(f"   Lamprey: {e}")
-                        confidence_percent = (
-                            max_score * 100 if max_score <= 1 else max_score
-                        )
+                        confidence_fraction = max_score / 100.0 if max_score > 1 else max_score
                         classification_data["lamprey"] = {
                             "classification": best_class,
-                            "confidence": confidence_percent,
+                            "confidence": confidence_fraction,
                             "confidence_level": _get_confidence_level(
-                                confidence_percent, "lamprey"
+                                confidence_fraction, "lamprey"
                             ),
                             "features": features,
                         }
@@ -1932,14 +1999,12 @@ def _extract_classification_data(
                                     best_class = col
                             except Exception as e:
                                 logging.debug(f"   Tucan: {e}")
-                        confidence_percent = (
-                            max_score * 100 if max_score <= 1 else max_score
-                        )
+                        confidence_fraction = max_score / 100.0 if max_score > 1 else max_score
                         classification_data["tucan"] = {
                             "classification": best_class,
-                            "confidence": confidence_percent,
+                            "confidence": confidence_fraction,
                             "confidence_level": _get_confidence_level(
-                                confidence_percent, "tucan"
+                                confidence_fraction, "tucan"
                             ),
                             "features": features,
                         }
@@ -2251,9 +2316,9 @@ def _get_confidence_level(confidence: float, classifier: str = "default") -> str
 
 def _get_confidence_badge_classes(confidence: float) -> str:
     """Get CSS classes for confidence level badge based on confidence score."""
-    if confidence >= 80:
+    if confidence >= 0.80:
         return "px-2 py-1 text-xs font-medium rounded-full bg-green-100 text-green-800"
-    elif confidence >= 50:
+    elif confidence >= 0.50:
         return "px-2 py-1 text-xs font-medium rounded-full bg-yellow-100 text-yellow-800"
     else:
         return "px-2 py-1 text-xs font-medium rounded-full bg-red-100 text-red-800"

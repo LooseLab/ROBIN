@@ -516,6 +516,43 @@ def clamp_qtable_server_pagination(
     return out
 
 
+def sort_row_positions(
+    rows: List[Dict[str, Any]],
+    positions: List[int],
+    sort_by: Any,
+    descending: Any = False,
+) -> List[int]:
+    """Sort row positions for a server-paginated QTable request."""
+    field = str(sort_by or "").strip()
+    if not field or not positions:
+        return list(positions)
+    present = [pos for pos in positions if field in rows[pos]]
+    absent = [pos for pos in positions if field not in rows[pos]]
+    non_null = [pos for pos in present if rows[pos].get(field) is not None]
+    nulls = [pos for pos in present if rows[pos].get(field) is None]
+    reverse = bool(descending)
+    numeric_values: List[float] = []
+    try:
+        numeric_values = [float(rows[pos].get(field)) for pos in non_null]
+    except (TypeError, ValueError):
+        numeric_values = []
+    try:
+        if numeric_values and len(numeric_values) == len(non_null):
+            non_null = [
+                pos
+                for _, pos in sorted(
+                    zip(numeric_values, non_null),
+                    key=lambda item: item[0],
+                    reverse=reverse,
+                )
+            ]
+        else:
+            non_null.sort(key=lambda pos: rows[pos].get(field), reverse=reverse)
+    except TypeError:
+        non_null.sort(key=lambda pos: str(rows[pos].get(field)), reverse=reverse)
+    return non_null + nulls + absent
+
+
 def wire_qtable_server_pagination_handlers(
     table: Any,
     refill: Callable[[Dict[str, Any]], None],
@@ -1674,7 +1711,7 @@ def create_home_page():
                     with ui.card().classes("flex-1 min-w-0 elevation-4 rounded-xl bg-gradient-to-br from-blue-50 to-indigo-50 border-l-4 border-blue-500 classification-card"):
                         ui.label("Sturgeon Classification").classes("font-bold text-blue-800 mb-2 text-sm sm:text-base")
                         ui.label("Class: --").classes("font-bold text-medium text-blue-600 text-xs sm:text-sm")
-                        ui.label("Confidence: --%").classes("text-xs sm:text-sm text-blue-600")
+                        ui.label("Confidence: --").classes("text-xs sm:text-sm text-blue-600")
                         ui.label("Probes: --").classes("text-xs sm:text-sm text-blue-600")
                         ui.label("Model: --").classes("text-xs sm:text-sm text-blue-600")
                         ui.label("Features: --").classes("text-xs sm:text-sm text-blue-600")
@@ -1683,7 +1720,7 @@ def create_home_page():
                     with ui.card().classes("flex-1 min-w-0 elevation-4 rounded-xl bg-gradient-to-br from-green-50 to-green-100 border-l-4 border-green-500 classification-card"):
                         ui.label("CrossNN Classification").classes("font-bold text-green-800 mb-2 text-sm sm:text-base")
                         ui.label("Class: --").classes("font-bold text-medium text-green-600 text-xs sm:text-sm")
-                        ui.label("Confidence: --%").classes("text-xs sm:text-sm text-green-600")
+                        ui.label("Confidence: --").classes("text-xs sm:text-sm text-green-600")
                         ui.label("Probes: --").classes("text-xs sm:text-sm text-green-600")
                         ui.label("Model: --").classes("text-xs sm:text-sm text-green-600")
                         ui.label("Features: --").classes("text-xs sm:text-sm text-green-600")
@@ -1692,7 +1729,7 @@ def create_home_page():
                     with ui.card().classes("flex-1 min-w-0 elevation-4 rounded-xl bg-gradient-to-br from-purple-50 to-purple-100 border-l-4 border-purple-500 classification-card"):
                         ui.label("PanCrossNN Classification").classes("font-bold text-purple-800 mb-2 text-sm sm:text-base")
                         ui.label("Class: --").classes("font-bold text-medium text-purple-600 text-xs sm:text-sm")
-                        ui.label("Confidence: --%").classes("text-xs sm:text-sm text-purple-600")
+                        ui.label("Confidence: --").classes("text-xs sm:text-sm text-purple-600")
                         ui.label("Probes: --").classes("text-xs sm:text-sm text-purple-600")
                         ui.label("Model: --").classes("text-xs sm:text-sm text-purple-600")
                         ui.label("Features: --").classes("text-xs sm:text-sm text-purple-600")
@@ -1701,7 +1738,7 @@ def create_home_page():
                     with ui.card().classes("flex-1 min-w-0 elevation-4 rounded-xl bg-gradient-to-br from-orange-50 to-orange-100 border-l-4 border-orange-500 classification-card"):
                         ui.label("Random Forest Classification").classes("font-bold text-orange-800 mb-2 text-sm sm:text-base")
                         ui.label("Class: --").classes("font-bold text-medium text-orange-600 text-xs sm:text-sm")
-                        ui.label("Confidence: --%").classes("text-xs sm:text-sm text-orange-600")
+                        ui.label("Confidence: --").classes("text-xs sm:text-sm text-orange-600")
                         ui.label("Probes: --").classes("text-xs sm:text-sm text-orange-600")
                         ui.label("Model: --").classes("text-xs sm:text-sm text-orange-600")
                         ui.label("Features: --").classes("text-xs sm:text-sm text-orange-600")

@@ -161,6 +161,37 @@ def resolve_sample_dir(work_dir: Path, sample_id: str) -> Path:
     return sample_dir
 
 
+def reset_sample_snp_calling(work_dir: Path, sample_id: str) -> SampleLifecycleResult:
+    """Remove only the stored SNP-calling outputs for one sample.
+
+    The target BAM, target BED, and all non-SNP sample outputs are preserved.
+    """
+    sample_dir = resolve_sample_dir(work_dir, sample_id)
+    clair_dir = sample_dir / "clair3"
+    if not clair_dir.exists():
+        return SampleLifecycleResult(
+            sample_id=sample_id,
+            action="reset_snp_calling",
+            bytes_processed=0,
+        )
+
+    bytes_before = 0
+    for path in clair_dir.rglob("*"):
+        if path.is_file():
+            try:
+                bytes_before += path.stat().st_size
+            except OSError:
+                pass
+
+    chown_tree_to_host_user(clair_dir)
+    remove_tree(clair_dir)
+    return SampleLifecycleResult(
+        sample_id=sample_id,
+        action="reset_snp_calling",
+        bytes_processed=bytes_before,
+    )
+
+
 def _path_is_within(child: Path, parent: Path) -> bool:
     try:
         child.resolve().relative_to(parent.resolve())

@@ -87,12 +87,14 @@ _HANDLER_IMPORTS = {
     "fusion": ("robin.analysis.fusion_analysis", "fusion_handler"),
     "itd": ("robin.analysis.itd_analysis", "itd_handler"),
     "sturgeon": ("robin.analysis.sturgeon_analysis", "sturgeon_handler"),
+    "sturgeon_v2": ("robin.analysis.sturgeon_v2_analysis", "sturgeon_v2_handler"),
     "nanodx": ("robin.analysis.nanodx_analysis", "nanodx_handler"),
     "pannanodx": ("robin.analysis.nanodx_analysis", "pannanodx_handler"),
     "random_forest": ("robin.analysis.random_forest_analysis", "random_forest_handler"),
     "marlin": ("robin.analysis.marlin_analysis", "marlin_handler"),
     "lamprey": ("robin.analysis.lamprey_analysis", "lamprey_handler"),
     "tucan": ("robin.analysis.tucan_analysis", "tucan_handler"),
+    "mnpflex": ("robin.analysis.mnpflex_analysis", "mnpflex_handler"),
 }
 
 
@@ -130,16 +132,15 @@ def _download_missing_models(missing_files, models_dir):
     import os
     
     print("\n🔄 Attempting to download missing models...")
-    
-    # Find project root from models_dir location
-    # models_dir is src/robin/models, so project root is 3 levels up
-    project_root = models_dir.parent.parent.parent
-    
-    # Load assets manifest
+
+    # Load assets manifest. The models directory is outside the package, so
+    # the manifest is not found by walking up from that directory.
     try:
-        assets_file = project_root / "assets.json"
-        if not assets_file.exists():
-            print(f"❌ assets.json not found at {assets_file}. Cannot download models automatically.")
+        from robin.utils.model_updater import _resolve_assets_manifest_path
+
+        assets_file = _resolve_assets_manifest_path()
+        if assets_file is None or not assets_file.exists():
+            print("❌ assets.json not found. Cannot download models automatically.")
             return False
         
         with open(assets_file, 'r') as f:
@@ -283,12 +284,14 @@ VALID_JOB_TYPES = {
     "fusion",
     "itd",
     "sturgeon",
+    "sturgeon_v2",
     "nanodx",
     "pannanodx",
     "random_forest",
     "marlin",
     "lamprey",
     "tucan",
+    "mnpflex",
 }
 DEFAULT_LOG_LEVEL = "ERROR"
 DEFAULT_ANALYSIS_WORKERS = 1
@@ -304,23 +307,27 @@ QUEUE_MAPPING = {
     "fusion": "fusion",
     "itd": "fusion",
     "sturgeon": "classification",
+    "sturgeon_v2": "classification",
     "nanodx": "classification",
     "pannanodx": "classification",
     "random_forest": "slow",
-    "marlin": "slow",
-    "lamprey": "slow",
-    "tucan": "slow",
+    "marlin": "classification",
+    "lamprey": "classification",
+    "tucan": "classification",
+    "mnpflex": "classification",
 }
 
 # Jobs that require bed_conversion as a dependency
 JOBS_REQUIRING_BED_CONVERSION = {
     "sturgeon",
+    "sturgeon_v2",
     "nanodx",
     "pannanodx",
     "random_forest",
     "marlin",
     "lamprey",
     "tucan",
+    "mnpflex",
 }
 
 from robin.reporting.sections.disclaimer_text import EXTENDED_DISCLAIMER_TEXT
@@ -367,12 +374,14 @@ HANDLER_CONFIGS = [
     ("fusion", "fusion", "fusion", "analysis", True),
     ("fusion", "itd", "itd", "analysis", True),
     ("classification", "sturgeon", "sturgeon", None, True),
+    ("classification", "sturgeon_v2", "sturgeon_v2", None, True),
     ("classification", "nanodx", "nanodx", None, True),
     ("classification", "pannanodx", "pannanodx", None, True),
     ("slow", "random_forest", "random_forest", None, True),
-    ("slow", "marlin", "marlin", None, True),
-    ("slow", "lamprey", "lamprey", None, True),
-    ("slow", "tucan", "tucan", None, True),
+    ("classification", "marlin", "marlin", None, True),
+    ("classification", "lamprey", "lamprey", None, True),
+    ("classification", "tucan", "tucan", None, True),
+    ("classification", "mnpflex", "mnpflex", None, True),
 ]
 
 
@@ -1284,7 +1293,7 @@ def mgmt(output_dir: Path, recursive: bool, out_path: Path) -> None:
 
 @utils.command("update-clinvar")
 def update_clinvar() -> None:
-    """Update ClinVar to the newest available NCBI version (best-effort)."""
+    """Update ClinVar in `$ROBIN_RESOURCES_DIR/clinvar` (default `~/.robin/resources/clinvar`)."""
 
     try:
         from robin.utils.clinvar_manager import (
@@ -1314,7 +1323,7 @@ def update_clinvar() -> None:
     "--models-dir",
     type=click.Path(path_type=Path),
     default=None,
-    help="Directory to place model files (defaults to ROBIN's models directory).",
+    help="Directory for model files (default: $ROBIN_RESOURCES_DIR/models, usually ~/.robin/resources/models).",
 )
 @click.option(
     "--manifest",
@@ -1350,6 +1359,17 @@ def update_models(models_dir: Optional[Path], manifest_path: Optional[Path], ove
         sys.exit(1)
 
 
+def _custom_panel_paths(panel_name: str) -> tuple[Path, Path]:
+    """Processed and source BED paths in the external custom-panel folder."""
+    from robin.utils.external_resources import get_custom_panels_dir
+
+    directory = get_custom_panels_dir()
+    return (
+        directory / f"{panel_name}_panel_name_uniq.bed",
+        directory / panel_source_filename(panel_name),
+    )
+
+
 def _remove_panel_from_system(panel_name: str) -> bool:
     """Remove a custom panel from ROBIN system."""
     try:
@@ -1359,26 +1379,24 @@ def _remove_panel_from_system(panel_name: str) -> bool:
             click.echo(f"Error: Cannot remove built-in panel '{panel_name}'", err=True)
             click.echo("Built-in panels (rCNS2, AML) cannot be removed.", err=True)
             return False
-        
-        # Get resources directory
-        try:
-            from robin import resources
-            resources_dir = Path(resources.__file__).parent
-        except ImportError:
-            click.echo("Error: Could not locate ROBIN resources directory", err=True)
-            return False
-        
-        # Check if panel exists
-        panel_filename = f"{panel_name}_panel_name_uniq.bed"
-        panel_path = resources_dir / panel_filename
-        
+
+        panel_path, source_preview = _custom_panel_paths(panel_name)
+
         if not panel_path.exists():
-            click.echo(f"Error: Panel '{panel_name}' not found", err=True)
-            click.echo(f"Expected file: {panel_path}", err=True)
+            from robin.utils.external_resources import resolve_panel_file
+
+            packaged = resolve_panel_file(panel_path.name)
+            if packaged is not None:
+                click.echo(
+                    f"Error: Panel '{panel_name}' ships with ROBIN ({packaged}) and cannot be removed.",
+                    err=True,
+                )
+            else:
+                click.echo(f"Error: Panel '{panel_name}' not found", err=True)
+                click.echo(f"Expected file: {panel_path}", err=True)
             return False
         
         # Confirm removal
-        source_preview = resources_dir / panel_source_filename(panel_name)
         click.echo(f"Panel '{panel_name}' will be removed:")
         click.echo(f"  Processed BED: {panel_path}")
         click.echo(f"  Size: {panel_path.stat().st_size} bytes")
@@ -1398,7 +1416,7 @@ def _remove_panel_from_system(panel_name: str) -> bool:
         
         # Remove processed BED and optional stored original upload
         panel_path.unlink()
-        source_path = resources_dir / panel_source_filename(panel_name)
+        source_path = source_preview
         if source_path.exists():
             source_path.unlink()
             click.echo(f"Removed file: {source_path}")
@@ -1445,23 +1463,21 @@ def remove_panel(panel_name: str, force: bool) -> None:
         click.echo("Built-in panels (rCNS2, AML) cannot be removed.", err=True)
         sys.exit(1)
     
-    # Get resources directory
-    try:
-        from robin import resources
-        resources_dir = Path(resources.__file__).parent
-    except ImportError:
-        click.echo("Error: Could not locate ROBIN resources directory", err=True)
-        sys.exit(1)
-    
-    # Check if panel exists
-    panel_filename = f"{panel_name}_panel_name_uniq.bed"
-    panel_path = resources_dir / panel_filename
-    source_path = resources_dir / panel_source_filename(panel_name)
+    panel_path, source_path = _custom_panel_paths(panel_name)
 
     if not panel_path.exists():
-        click.echo(f"Error: Panel '{panel_name}' not found", err=True)
-        click.echo(f"Expected file: {panel_path}", err=True)
-        click.echo("\nUse 'robin list-panels' to see available panels.", err=True)
+        from robin.utils.external_resources import resolve_panel_file
+
+        packaged = resolve_panel_file(panel_path.name)
+        if packaged is not None:
+            click.echo(
+                f"Error: Panel '{panel_name}' ships with ROBIN ({packaged}) and cannot be removed.",
+                err=True,
+            )
+        else:
+            click.echo(f"Error: Panel '{panel_name}' not found", err=True)
+            click.echo(f"Expected file: {panel_path}", err=True)
+            click.echo("\nUse 'robin list-panels' to see available panels.", err=True)
         sys.exit(1)
 
     # Show panel info
@@ -1528,6 +1544,7 @@ def list_panels() -> None:
     click.echo("Example: robin workflow /path/to/bams --workflow mgmt,target --target-panel rCNS2")
     click.echo("\nPanel management:")
     click.echo("  • Add panel: robin add-panel <bed_file> <panel_name>")
+    click.echo("    (stored in $ROBIN_RESOURCES_DIR/panels, default ~/.robin/resources/panels)")
     click.echo("  • Remove panel: robin remove-panel <panel_name>")
 
 
@@ -1549,14 +1566,16 @@ def list_job_types() -> None:
         ],
         "classification": [
             "sturgeon - Sturgeon classification analysis",
+            "sturgeon_v2 - Sturgeon v2 CNS classification (runs alongside sturgeon v1)",
             "nanodx - NanoDX analysis",
             "pannanodx - PanNanoDX analysis",
+            "marlin - MARLIN leukemia methylation classification",
+            "lamprey - Lamprey hematological classification (research/evaluation only)",
+            "mnpflex - Live MNP-Flex classification (local or Docker backend)",
+            "tucan - Tucan pediatric solid tumor / lymphoma classification",
         ],
         "slow": [
             "random_forest - Random Forest analysis",
-            "marlin - MARLIN leukemia methylation classification",
-            "lamprey - Lamprey hematological classification (research/evaluation only)",
-            "tucan - Tucan pediatric solid tumor / lymphoma classification",
         ],
     }
 
@@ -1573,7 +1592,7 @@ def list_job_types() -> None:
         "  • Simplified format (recommended): 'mgmt,sturgeon' (bed_conversion auto-added)"
     )
     click.echo(
-        "  • Full pipeline (simplified): 'mgmt,cnv,target,fusion,itd,sturgeon,nanodx,pannanodx,random_forest,marlin,lamprey,tucan' (bed_conversion auto-added)"
+        "  • Full pipeline (simplified): 'mgmt,cnv,target,fusion,itd,sturgeon,sturgeon_v2,nanodx,pannanodx,random_forest,marlin,lamprey,tucan' (bed_conversion auto-added)"
     )
     click.echo(
         "  • Legacy format with queue prefixes: 'preprocessing:bed_conversion,mgmt:mgmt,classification:sturgeon'"
@@ -1582,7 +1601,13 @@ def list_job_types() -> None:
         "\nNote: 'preprocessing' is automatically added as the first step if not specified."
     )
     click.echo(
-        "Note: 'bed_conversion' is automatically added when needed for sturgeon, nanodx, pannanodx, random_forest, marlin, lamprey, or tucan jobs."
+        "Note: 'bed_conversion' is automatically added when needed for sturgeon, sturgeon_v2, nanodx, pannanodx, random_forest, marlin, lamprey, tucan, or mnpflex jobs."
+    )
+    click.echo(
+        "Note: 'sturgeon_v2' is a separate classifier from 'sturgeon'. "
+        "Install it with pip install 'robin[sturgeon_v2]'. "
+        "The cns-v2.5.zip model downloads to ROBIN_RESOURCES_DIR "
+        "(default ~/.robin/resources), outside the ROBIN package."
     )
     click.echo(
         "Note: 'lamprey' is research/evaluation use only (not for clinical decision-making); "
@@ -1891,29 +1916,13 @@ def _generate_unique_gene_bed(input_bed_path: Path, output_bed_path: Path) -> bo
 
 
 def _get_available_panels() -> List[str]:
-    """Get list of available panels from resources directory."""
-    panels = ["rCNS2", "AML"]  # Built-in panels
-    
+    """Built-in panels plus custom panels in the external panels folder and the package."""
     try:
-        # Try to find the resources directory without importing robin module
-        # Look for the resources directory relative to this file
-        current_file = Path(__file__)
-        resources_dir = current_file.parent.parent / "robin" / "resources"
-        
-        if resources_dir.exists():
-            # Look for custom panels (files ending with _panel_name_uniq.bed)
-            for bed_file in resources_dir.glob("*_panel_name_uniq.bed"):
-                panel_name = bed_file.stem.replace("_panel_name_uniq", "")
-                if panel_name not in panels:
-                    panels.append(panel_name)
-            
-            panels.sort()
-        
+        from robin.utils.external_resources import list_installed_panel_names
+
+        return list_installed_panel_names()
     except Exception:
-        # Fallback to built-in panels only - don't fail on any import or other errors
-        pass
-    
-    return panels
+        return ["AML", "rCNS2"]
 
 
 @utils.command("sequencing-files")
@@ -1987,7 +1996,7 @@ def sequencing_files(
     else:
         click.echo(
             f"  — No '{source_name}' in ROBIN for this panel "
-            "(optional file; add it under `robin/resources` to include it here)."
+            "(optional file; `robin add-panel` stores it under $ROBIN_RESOURCES_DIR/panels)."
         )
     click.echo(f"  {step}. Reference genome:")
     for line in describe_reference_action(reference, out).split("\n"):
@@ -2076,8 +2085,11 @@ def add_panel(bed_file: Path, panel_name: str, validate_only: bool) -> None:
     uploaded gene labels. The processed output is a unique gene list with one
     entry per gene.
 
-    ROBIN also stores an unmodified copy of your upload as
-    '{panel_name}_panel_source.bed' alongside the processed file.
+    ROBIN stores the panel outside the package, under
+    ``$ROBIN_RESOURCES_DIR/panels`` (default ``~/.robin/resources/panels``):
+    an unmodified copy of the upload as '{panel_name}_panel_source.bed' and
+    the processed unique-gene BED beside it. Panels that ship with ROBIN
+    stay inside the package.
     """
     if not _get_user_acknowledgment():
         sys.exit(1)
@@ -2112,26 +2124,18 @@ def add_panel(bed_file: Path, panel_name: str, validate_only: bool) -> None:
         click.echo("Validation complete. Use without --validate-only to add the panel.")
         return
     
-    # Generate output paths
-    try:
-        from robin import resources
-        resources_dir = Path(resources.__file__).parent
-    except ImportError:
-        click.echo("Error: Could not locate ROBIN resources directory", err=True)
-        sys.exit(1)
-    
+    # Custom panels live outside the package so a container can mount them.
+    from robin.utils.external_resources import get_custom_panels_dir, resolve_panel_file
+
+    resources_dir = get_custom_panels_dir()
     output_filename = f"{panel_name}_panel_name_uniq.bed"
     output_path = resources_dir / output_filename
     source_path = resources_dir / panel_source_filename(panel_name)
 
-    # Check if panel already exists
-    if output_path.exists():
-        click.echo(f"Error: Panel '{panel_name}' already exists at {output_path}", err=True)
+    existing = resolve_panel_file(output_filename) or resolve_panel_file(source_path.name)
+    if existing is not None:
+        click.echo(f"Error: Panel '{panel_name}' already exists at {existing}", err=True)
         click.echo("Please choose a different panel name or remove the existing panel first.", err=True)
-        sys.exit(1)
-    if source_path.exists():
-        click.echo(f"Error: File already exists: {source_path}", err=True)
-        click.echo("Remove it or choose a different panel name.", err=True)
         sys.exit(1)
 
     click.echo(f"Storing original BED (unprocessed): {source_path}")

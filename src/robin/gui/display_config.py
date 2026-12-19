@@ -6,7 +6,16 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, FrozenSet, List, Optional, Set
 
 CLASSIFICATION_STEP_IDS = frozenset(
-    {"sturgeon", "nanodx", "pannanodx", "random_forest", "marlin", "lamprey", "tucan"}
+    {
+        "sturgeon",
+        "sturgeon_v2",
+        "nanodx",
+        "pannanodx",
+        "random_forest",
+        "marlin",
+        "lamprey",
+        "tucan",
+    }
 )
 
 SAMPLE_DISPLAY_KEY = "sample_display"
@@ -36,6 +45,12 @@ class DisplaySection:
 DISPLAY_SECTIONS: Dict[str, DisplaySection] = {
     "sturgeon": DisplaySection(
         "sturgeon", "Sturgeon", "classification", workflow_step="sturgeon"
+    ),
+    "sturgeon_v2": DisplaySection(
+        "sturgeon_v2",
+        "Sturgeon v2",
+        "classification",
+        workflow_step="sturgeon_v2",
     ),
     "nanodx": DisplaySection(
         "nanodx", "CrossNN", "classification", workflow_step="nanodx"

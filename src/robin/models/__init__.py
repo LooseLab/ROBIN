@@ -2,8 +2,17 @@
 #
 # SPDX-License-Identifier: MIT
 
-from pathlib import Path
+"""Model-file location.
 
-# Directory containing ROBIN model files
-# This allows code to access the models directory via: from robin import models; models.DIR
-DIR = Path(__file__).parent
+``models.DIR`` is outside the ROBIN package, under ``ROBIN_RESOURCES_DIR/models``
+(default ``~/.robin/resources/models``). It is resolved on each access so a
+change to ``ROBIN_RESOURCES_DIR`` is picked up without re-importing.
+"""
+
+
+def __getattr__(name: str):
+    if name == "DIR":
+        from robin.utils.external_resources import get_models_dir
+
+        return get_models_dir()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

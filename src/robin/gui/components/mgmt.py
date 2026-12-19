@@ -103,7 +103,7 @@ def add_mgmt_section(launcher: Any, sample_dir: Path) -> None:
                     mgmt_avg = ui.label("Average methylation: --%").classes(
                         "classification-insight-level classification-insight-level--low w-full"
                     )
-                    mgmt_pred = ui.label("Prediction score: --%").classes(
+                    mgmt_pred = ui.label("Prediction score: --").classes(
                         "classification-insight-meta w-full"
                     )
                     ui.label(
@@ -419,7 +419,8 @@ def add_mgmt_section(launcher: Any, sample_dir: Path) -> None:
                         )
                     except Exception:
                         pass
-                    mgmt_pred.set_text(f"Prediction score: {pred:.2f}%")
+                    pred_fraction = pred / 100.0 if pred > 1.0 else pred
+                    mgmt_pred.set_text(f"Prediction score: {pred_fraction:.2f}")
                     try:
                         mgmt_results_table.rows = [
                             {
@@ -693,7 +694,8 @@ def add_mgmt_section(launcher: Any, sample_dir: Path) -> None:
                         )
                     except Exception:
                         pass
-                    mgmt_pred.set_text(f"Prediction score: {pred:.2f}%")
+                    pred_fraction = pred / 100.0 if pred > 1.0 else pred
+                    mgmt_pred.set_text(f"Prediction score: {pred_fraction:.2f}")
                     try:
                         mgmt_results_table.rows = [
                             {

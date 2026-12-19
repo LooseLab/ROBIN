@@ -469,7 +469,11 @@ def _mount_paged_variant_table(
         rpp = int(pag["rowsPerPage"])
         page = int(pag["page"])
         start = (page - 1) * rpp
-        rows, total_filtered = store.page(filters, offset=start, limit=rpp)
+        sort_by = pag.get("sortBy")
+        descending = bool(pag.get("descending", False))
+        rows, total_filtered = store.page(
+            filters, offset=start, limit=rpp, sort_by=sort_by, descending=descending
+        )
         pag = clamp_qtable_server_pagination(
             pag,
             rows_number=total_filtered,
@@ -480,7 +484,9 @@ def _mount_paged_variant_table(
             rpp = int(pag["rowsPerPage"])
             page = int(pag["page"])
             start = (page - 1) * rpp
-            rows, total_filtered = store.page(filters, offset=start, limit=rpp)
+            rows, total_filtered = store.page(
+                filters, offset=start, limit=rpp, sort_by=sort_by, descending=descending
+            )
         table.rows = [
             _compact_variant_row(
                 row,
@@ -620,8 +626,6 @@ def _mount_paged_variant_table(
 
     table.on(f"{event_prefix}-view-igv", on_view_igv)
     table.on(f"{event_prefix}-show-details", on_show_details)
-    for col in table.columns:
-        col["sortable"] = False
     _fill_from_pagination(init_pagination)
     try:
         def _cleanup() -> None:

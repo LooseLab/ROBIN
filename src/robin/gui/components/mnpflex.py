@@ -18,7 +18,10 @@ except ImportError:  # pragma: no cover
 from robin.analysis.mnpflex_bed import (
     build_subset_bed_from_parquet,
 )
+from robin.analysis.mnpflex_history import LEVELS, history_record, read_history
+from robin.gui.components.mnpflex_charts import classifier_chart_options, prediction_summary
 from robin.analysis.mnpflex_config import load_mnpflex_config
+from robin.analysis.mnpflex_results import workflow_manages_mnpflex
 from robin.analysis.mnpflex_docker import (
     format_mnpflex_runtime_error,
     hierarchy_aggregate_display,
@@ -31,7 +34,7 @@ from robin.analysis.mnpflex_eligibility import (
     sample_ready_for_mnpflex_auto_run_from_dir,
 )
 from robin.analysis.mnpflex_runner import preflight_mnpflex_runtime, run_mnpflex_analysis
-from robin.gui.theme import styled_table, client_timer, stop_timer
+from robin.gui.theme import styled_table, client_timer, stop_timer, get_user_dark_mode
 
 
 def add_mnpflex_section(launcher: Any, sample_dir: Path, sample_id: str) -> None:
@@ -100,6 +103,8 @@ def add_mnpflex_section(launcher: Any, sample_dir: Path, sample_id: str) -> None
                     "mnpflex-notice-icon mt-0.5"
                 )
                 ui.label(
+                    "Live MNP-Flex predictions update as data accumulate; early results are provisional. "
+                    if workflow_manages_mnpflex(sample_dir, getattr(launcher, "workflow_steps", [])) else
                     "MNP-Flex is recommended only after at least 12 hours of "
                     "sequencing data have been generated for this sample."
                 ).classes("mnpflex-notice-text")
@@ -139,7 +144,7 @@ def add_mnpflex_section(launcher: Any, sample_dir: Path, sample_id: str) -> None
                     if analysis_available
                     else (
                         "MNP-Flex analysis is not configured. Set MNPFLEX_BACKEND and "
-                        "the required Docker or API settings to enable runs."
+                        "the required local, Docker or API settings to enable runs."
                     )
                 ).classes("classification-insight-foot")
 
@@ -377,6 +382,55 @@ def add_mnpflex_section(launcher: Any, sample_dir: Path, sample_id: str) -> None
         
             
             
+
+        with results_container:
+            with ui.element("div").classes("classification-insight-card w-full min-w-0 p-3"):
+                ui.label("MNP-Flex predictions").classes("classification-insight-model")
+                ui.label(
+                    "Subclass curves include calibrated scores. Class, family and superfamily "
+                    "show reported leading predictions; gaps mean a score was not reported."
+                ).classes("classification-insight-meta")
+                history_notice = ui.label("History starts with the next classification.").classes("classification-insight-meta")
+                history_charts = {}
+                ranking_charts = {}
+                prediction_labels = {}
+
+                def _add_level_chart(level: str, title: str, *, history: bool) -> None:
+                    subclass = level == "molecular_subclass"
+                    with ui.element("div").classes(
+                        "classification-insight-card w-full min-w-0 p-3 flex flex-col"
+                        + (" h-full" if subclass else "")
+                    ):
+                        ui.label(f"MNP-Flex {title}").classes("classification-insight-model")
+                        if not history:
+                            prediction_labels[level] = ui.label(prediction_summary([], level)).classes(
+                                "classification-insight-foot whitespace-normal break-words w-full"
+                            )
+                            ui.label(
+                                "Top 10 subclass scores" if subclass
+                                else "Reported leading prediction; alternative scores are not supplied."
+                            ).classes("classification-insight-meta")
+                        bar_options, time_options = classifier_chart_options(
+                            [], level, dark=get_user_dark_mode(default=False)
+                        )
+                        if history:
+                            history_charts[level] = ui.echart(time_options).classes(
+                                "w-full min-w-0 flex-1 min-h-[360px]" if subclass
+                                else "w-full min-w-0 h-[240px]"
+                            )
+                        else:
+                            ranking_charts[level] = ui.echart(bar_options).classes(
+                                "w-full min-w-0 flex-1 min-h-[560px]" if subclass
+                                else "w-full min-w-0 h-[180px]"
+                            )
+
+                for is_history, heading in ((False, "Latest scores"), (True, "Scores over time")):
+                    ui.label(heading).classes("classification-insight-model mt-3")
+                    with ui.element("div").classes("classification-insight-grid--2 w-full"):
+                        _add_level_chart(*LEVELS[0], history=is_history)
+                        with ui.column().classes("w-full min-w-0 gap-3"):
+                            for level, title in LEVELS[1:]:
+                                _add_level_chart(level, title, history=is_history)
 
         def _format_score(value: Optional[float]) -> str:
             try:
@@ -739,6 +793,7 @@ def add_mnpflex_section(launcher: Any, sample_dir: Path, sample_id: str) -> None
                         )
             return {
                 "summary": summary,
+                "history": read_history(sample_dir),
                 "summary_path": summary_path,
                 "plots": plots,
             }
@@ -746,6 +801,27 @@ def add_mnpflex_section(launcher: Any, sample_dir: Path, sample_id: str) -> None
         def _apply_mnpflex_disk_payload(payload: Dict[str, Any]) -> None:
             """Apply preloaded MNPFlex summary and images to the UI."""
             _update_labels(payload.get("summary"), payload.get("summary_path"))
+            history = payload.get("history") or []
+            history_notice.set_text(
+                f"{len(history)} recorded classifications. Scores are shown as percentages."
+                if history else "History starts with the next classification."
+            )
+            ranking_history = history
+            if not history and payload.get("summary"):
+                # Show the current ranking for older results without inventing history.
+                ranking_history = [history_record(payload["summary"], timestamp_ms=0, run_mode="manual")]
+            for level, chart in history_charts.items():
+                prediction_labels[level].set_text(prediction_summary(ranking_history, level))
+                bar_options, _ = classifier_chart_options(
+                    ranking_history, level, dark=get_user_dark_mode(default=False)
+                )
+                _, time_options = classifier_chart_options(
+                    history, level, dark=get_user_dark_mode(default=False)
+                )
+                ranking_charts[level].options.update(bar_options)
+                ranking_charts[level].update()
+                chart.options.update(time_options)
+                chart.update()
             qc_plots_container.clear()
             mgmt_plot_container.clear()
             for p in payload.get("plots") or []:
@@ -979,7 +1055,9 @@ def add_mnpflex_section(launcher: Any, sample_dir: Path, sample_id: str) -> None
                 fetch_button.disable()
                 build_button.disable()
             else:
-                status_badge.set_text("Idle")
+                status_badge.set_text(
+                    "Live workflow" if workflow_manages_mnpflex(sample_dir, getattr(launcher, "workflow_steps", [])) else "Idle"
+                )
                 status_badge.classes(
                     replace="mnpflex-toolbar-badge mnpflex-toolbar-badge--idle"
                 )
@@ -995,7 +1073,8 @@ def add_mnpflex_section(launcher: Any, sample_dir: Path, sample_id: str) -> None
             else:
                 error_label.set_text("")
 
-            if not state["auto_fetch_attempted"] and analysis_available:
+            if (not state["auto_fetch_attempted"] and analysis_available
+                    and not workflow_manages_mnpflex(sample_dir, getattr(launcher, "workflow_steps", []))):
                 results_dir = _find_results_dir()
                 if results_dir is None and sample_ready_for_mnpflex_auto_run_from_dir(
                     sample_dir
@@ -1013,7 +1092,8 @@ def add_mnpflex_section(launcher: Any, sample_dir: Path, sample_id: str) -> None
             else:
                 error_label.set_text("")
 
-            if not state["auto_fetch_attempted"] and analysis_available:
+            if (not state["auto_fetch_attempted"] and analysis_available
+                    and not workflow_manages_mnpflex(sample_dir, getattr(launcher, "workflow_steps", []))):
                 results_dir = _find_results_dir()
                 if results_dir is None and sample_ready_for_mnpflex_auto_run_from_dir(
                     sample_dir

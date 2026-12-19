@@ -87,6 +87,7 @@ COMPLETION_JOB_PATTERNS: Dict[str, List[str]] = {
     "mgmt": ["final_mgmt.csv", "*_mgmt.csv"],
     "target": ["coverage_main.csv", "bed_coverage_main.csv"],
     "sturgeon": ["sturgeon_scores.csv", "sturgeon_results.csv", "sturgeon_summary.csv"],
+    "sturgeon_v2": ["sturgeon_v2_scores.csv"],
     "nanodx": ["NanoDX_scores.csv", "nanodx_results.csv", "nanodx_summary.csv"],
     "pannanodx": ["PanNanoDX_scores.csv", "pannanodx_results.csv", "pannanodx_summary.csv"],
     "random_forest": [
@@ -1289,6 +1290,27 @@ class GUILauncher:
         """Clear the delete/archive guard so background scans can resume."""
         with self._samples_record_lock:
             self._samples_pending_removal.discard(sample_id)
+
+    def _mark_interrupted_sample_complete(self, sample_id: str) -> tuple[bool, str]:
+        """Manually acknowledge an interrupted run as complete.
+
+        This is intentionally restricted to interrupted samples with no current
+        active or pending jobs.  ``unfinished_jobs`` is retained so the history
+        of the restart is not lost.
+        """
+        with self._samples_record_lock:
+            record = self._samples_master_record.get(sample_id)
+            if record is None:
+                return False, f"Sample {sample_id!r} is not tracked."
+            if record.origin != "Interrupted":
+                return False, "Only interrupted samples can be marked complete."
+            if record.active_jobs > 0 or record.pending_jobs > 0:
+                return False, "The sample still has active or pending jobs."
+            record.origin = "Complete"
+            record._dirty = True
+
+        self._save_master_record_cache()
+        return True, ""
 
     def _evict_sample_from_gui_state(self, sample_id: str) -> None:
         """Remove a sample from in-memory GUI tracking after delete or archive."""
@@ -7836,6 +7858,7 @@ class GUILauncher:
             ]
             classification_models = [
                 "sturgeon",
+                "sturgeon_v2",
                 "nanodx",
                 "pannanodx",
                 "random_forest",
@@ -7931,7 +7954,7 @@ class GUILauncher:
                 ("coverage", "enrichment"): "enrichment_x",
                 ("mgmt", "methylation_percent"): "methylation_percent",
                 ("mgmt", "average_methylation"): "average_methylation_percent",
-                ("mgmt", "prediction_score"): "prediction_score_percent",
+                ("mgmt", "prediction_score"): "prediction_score",
             }
 
             def _analysis_tsv_header(section: str, key: str) -> str:

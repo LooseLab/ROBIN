@@ -207,6 +207,13 @@ except Exception:
     _sturgeon_handler = None
 
 try:
+    from robin.analysis.sturgeon_v2_analysis import (
+        sturgeon_v2_handler as _sturgeon_v2_handler,
+    )
+except Exception:
+    _sturgeon_v2_handler = None
+
+try:
     from robin.analysis.nanodx_analysis import nanodx_handler as _nanodx_handler
 except Exception:
     _nanodx_handler = None
@@ -239,6 +246,11 @@ try:
     from robin.analysis.tucan_analysis import tucan_handler as _tucan_handler
 except Exception:
     _tucan_handler = None
+
+try:
+    from robin.analysis.mnpflex_analysis import mnpflex_handler as _mnpflex_handler
+except Exception:
+    _mnpflex_handler = None
 
 try:
     from robin.analysis.itd_analysis import itd_handler as _itd_handler
@@ -313,6 +325,11 @@ BATCH_CONFIG: Dict[str, Dict[str, Any]] = {
         "timeout_seconds": 2,
         "timeout_seconds_busy": 30,
     },
+    "sturgeon_v2": {
+        "max_batch_size": 20,
+        "timeout_seconds": 2,
+        "timeout_seconds_busy": 30,
+    },
     "nanodx": {"max_batch_size": 20, "timeout_seconds": 2, "timeout_seconds_busy": 30},
     "pannanodx": {
         "max_batch_size": 20,
@@ -339,6 +356,7 @@ BATCH_CONFIG: Dict[str, Dict[str, Any]] = {
         "timeout_seconds": 2,
         "timeout_seconds_busy": 30,
     },
+    "mnpflex": {"max_batch_size": 20, "timeout_seconds": 2, "timeout_seconds_busy": 30},
     "itd": {
         "max_batch_size": 20,
         "timeout_seconds": 2,
@@ -507,8 +525,21 @@ QUEUE_TO_TYPES: Dict[str, Set[str]] = {
     "target": {"target", "target_bam_finalize"},
     "fusion": {"fusion"},
     "itd": {"itd"},
-    "classification": {"sturgeon", "nanodx", "pannanodx"},
-    "slow": {"random_forest", "marlin", "lamprey", "tucan", "igv_bam", "snp_analysis"},
+    "classification": {
+        "sturgeon",
+        "sturgeon_v2",
+        "nanodx",
+        "pannanodx",
+        "marlin",
+        "lamprey",
+        "tucan",
+        "mnpflex",
+    },
+    "slow": {
+        "random_forest",
+        "igv_bam",
+        "snp_analysis",
+    },
 }
 
 
@@ -529,13 +560,15 @@ def _standard_pool_groups() -> Dict[str, List[str]]:
         ],
         "classif": [
             "sturgeon",
+            "sturgeon_v2",
             "nanodx",
             "pannanodx",
+            "marlin",
+            "lamprey",
+            "tucan",
+            "mnpflex",
         ],
         "rf": ["random_forest"],
-        "marlin": ["marlin"],
-        "lamprey": ["lamprey"],
-        "tucan": ["tucan"],
         "slow": [
             "igv_bam",
             "snp_analysis",
@@ -546,7 +579,17 @@ TRIGGERS: Dict[str, List[str]] = {
     # preprocessing -> analyses
     "preprocessing": ["bed_conversion", "mgmt", "cnv", "target", "fusion", "itd"],
     # bed_conversion -> classifiers
-    "bed_conversion": ["sturgeon", "nanodx", "pannanodx", "random_forest", "marlin", "lamprey", "tucan"],
+    "bed_conversion": [
+        "sturgeon",
+        "sturgeon_v2",
+        "nanodx",
+        "pannanodx",
+        "random_forest",
+        "marlin",
+        "lamprey",
+        "tucan",
+        "mnpflex",
+    ],
     # Build IGV-ready BAM after target analysis
     "target": ["igv_bam"],
 }
@@ -569,12 +612,14 @@ def _preprocessing_allows_downstream(
 # Include SNP analysis to avoid duplicate manual submissions for the same sample.
 DEDUP_TYPES: Set[str] = {
     "sturgeon",
+    "sturgeon_v2",
     "nanodx",
     "pannanodx",
     "random_forest",
     "marlin",
     "lamprey",
     "tucan",
+    "mnpflex",
     "snp_analysis",
 }
 
@@ -585,17 +630,20 @@ SERIALIZE_BY_TYPE_PER_SAMPLE: Set[str] = set()
 # Classification job types (single global pipeline per type)
 CLASSIFICATION_TYPES: Set[str] = {
     "sturgeon",
+    "sturgeon_v2",
     "nanodx",
     "pannanodx",
     "random_forest",
     "marlin",
     "lamprey",
     "tucan",
+    "mnpflex",
 }
 
 # Handlers record errors under analysis-specific keys; Pool must treat those as failures.
 _HANDLER_ERROR_ALIASES: Dict[str, Tuple[str, ...]] = {
     "sturgeon": ("sturgeon_analysis",),
+    "sturgeon_v2": ("sturgeon_v2_analysis",),
     "nanodx": ("nanodx_analysis",),
     "pannanodx": ("pannanodx_analysis",),
     "cnv": ("cnv_analysis",),
@@ -607,19 +655,22 @@ _HANDLER_ERROR_ALIASES: Dict[str, Tuple[str, ...]] = {
     "marlin": ("marlin_analysis",),
     "lamprey": ("lamprey_analysis",),
     "tucan": ("tucan_analysis",),
+    "mnpflex": ("mnpflex_analysis",),
 }
 
 # Job types that must be serialized per sample (no overlap across these types)
 ## Removed per-sample cross-type serialization to allow one job per type globally
 
-# Ray memory is in bytes. Default 1 GiB per task; fusion 8 GiB; snp_analysis 8 GiB (Clair3/variant calling).
+# Ray memory is in bytes. Default 1 GiB per task; fusion and snp_analysis 8 GiB; random_forest 16 GiB.
 _GB = 1024 * 1024 * 1024
 _DEFAULT_MEMORY = 1 * _GB
 _FUSION_MEMORY = 8 * _GB
+_RANDOM_FOREST_MEMORY = 16 * _GB
 _SNP_ANALYSIS_MEMORY = 8 * _GB
 _MARLIN_MEMORY = 4 * _GB
 _LAMPREY_MEMORY = 8 * _GB
 _TUCAN_MEMORY = 4 * _GB
+_STURGEON_V2_MEMORY = 8 * _GB
 RESOURCE_HINTS: Dict[str, Dict[str, Any]] = {
     # Tune these to your cluster
     "preprocessing": {"num_cpus": 1, "memory": _DEFAULT_MEMORY},
@@ -640,12 +691,14 @@ RESOURCE_HINTS: Dict[str, Dict[str, Any]] = {
     },  # Hotspot CIGAR indel scan; lighter than fusion
     # Classifiers do not require GPU by default (CPU-only)
     "sturgeon": {"num_cpus": 1, "memory": _DEFAULT_MEMORY},
+    "sturgeon_v2": {"num_cpus": 1, "memory": _STURGEON_V2_MEMORY},
     "nanodx": {"num_cpus": 1, "memory": _DEFAULT_MEMORY},
     "pannanodx": {"num_cpus": 1, "memory": _DEFAULT_MEMORY},
-    "random_forest": {"num_cpus": 1, "memory": _DEFAULT_MEMORY},
+    "random_forest": {"num_cpus": 1, "memory": _RANDOM_FOREST_MEMORY},
     "marlin": {"num_cpus": 1, "memory": _MARLIN_MEMORY},
     "lamprey": {"num_cpus": 1, "memory": _LAMPREY_MEMORY},
     "tucan": {"num_cpus": 1, "memory": _TUCAN_MEMORY},
+    "mnpflex": {"num_cpus": 1, "memory": 4 * _GB},
     "igv_bam": {"num_cpus": 1, "memory": _DEFAULT_MEMORY},
     "snp_analysis": {
         "num_cpus": 1,
@@ -838,7 +891,7 @@ class SampleJobBatcher:
         contexts = [job.context for job in jobs]
 
         return BatchedJob(
-            job_id=next(_job_id_counter),
+            job_id=_new_job_id(),
             job_type=job_type,
             origin=template_job.origin,
             workflow=template_job.workflow,
@@ -866,7 +919,9 @@ class SampleJobBatcher:
 
 
 # ---------- Utilities ----------
-_job_id_counter = itertools.count(1000)
+def _new_job_id() -> int:
+    """Unique across driver/actor processes without capturing iterator state."""
+    return uuid.uuid4().int
 
 
 _NETWORK_FILESYSTEMS = {
@@ -1044,12 +1099,14 @@ NEEDS_WORK_DIR: Set[str] = {
     "fusion",
     "itd",
     "sturgeon",
+    "sturgeon_v2",
     "nanodx",
     "pannanodx",
     "random_forest",
     "marlin",
     "lamprey",
     "tucan",
+    "mnpflex",
 }
 
 
@@ -1376,6 +1433,9 @@ target_handler_remote = ray.remote(_wrap_real_handler(_target_handler, "target")
 fusion_handler_remote = ray.remote(_wrap_real_handler(_fusion_handler, "fusion"))
 itd_handler_remote = ray.remote(_wrap_real_handler(_itd_handler, "itd"))
 sturgeon_handler_remote = ray.remote(_wrap_real_handler(_sturgeon_handler, "sturgeon"))
+sturgeon_v2_handler_remote = ray.remote(
+    _wrap_real_handler(_sturgeon_v2_handler, "sturgeon_v2")
+)
 nanodx_handler_remote = ray.remote(_wrap_real_handler(_nanodx_handler, "nanodx"))
 pannanodx_handler_remote = ray.remote(
     _wrap_real_handler(_pannanodx_handler, "pannanodx")
@@ -1386,6 +1446,7 @@ random_forest_handler_remote = ray.remote(
 marlin_handler_remote = ray.remote(_wrap_real_handler(_marlin_handler, "marlin"))
 lamprey_handler_remote = ray.remote(_wrap_real_handler(_lamprey_handler, "lamprey"))
 tucan_handler_remote = ray.remote(_wrap_real_handler(_tucan_handler, "tucan"))
+mnpflex_handler_remote = ray.remote(_wrap_real_handler(_mnpflex_handler, "mnpflex"))
 
 
 # ---------- TypeProcessor & Coordinator Actors ----------
@@ -2124,12 +2185,14 @@ class Coordinator:
             ("fusion", fusion_handler_remote),
             ("itd", itd_handler_remote),
             ("sturgeon", sturgeon_handler_remote),
+            ("sturgeon_v2", sturgeon_v2_handler_remote),
             ("nanodx", nanodx_handler_remote),
             ("pannanodx", pannanodx_handler_remote),
             ("random_forest", random_forest_handler_remote),
             ("marlin", marlin_handler_remote),
             ("lamprey", lamprey_handler_remote),
             ("tucan", tucan_handler_remote),
+            ("mnpflex", mnpflex_handler_remote),
             ("igv_bam", ray.remote(_wrap_real_handler(_igv_bam_handler, "igv_bam"))),
             (
                 "snp_analysis",
@@ -2194,19 +2257,10 @@ class Coordinator:
                     # Lightweight analysis types share concurrency
                     return max(1, int(self.analysis_workers))
                 if name == "classif":
-                    # Fast classification jobs get moderate concurrency
+                    # Classification jobs share this pool
                     return max(1, int(self.analysis_workers))
                 if name == "rf":
                     # Random forest gets its own concurrency (slow/blocking)
-                    return max(1, int(self.analysis_workers))
-                if name == "marlin":
-                    # MARLIN gets its own concurrency (TF model load is heavy)
-                    return max(1, int(self.analysis_workers))
-                if name == "lamprey":
-                    # Lamprey gets its own concurrency (large ONNX model)
-                    return max(1, int(self.analysis_workers))
-                if name == "tucan":
-                    # Tucan gets its own concurrency (PyTorch ensemble)
                     return max(1, int(self.analysis_workers))
                 if name == "prep":
                     return self.preprocessing_workers
@@ -2403,6 +2457,25 @@ class Coordinator:
         return counts["preprocessing"], sum(
             count for kind, count in counts.items() if kind != "preprocessing"
         )
+
+    async def report_watcher_input(self, watcher_id: str, detected: int, admitted: int) -> None:
+        """Cumulative per-input-source counts for scans and live watchers."""
+        if not hasattr(self, "_watcher_input_counts"):
+            self._watcher_input_counts = {}
+        previous = self._watcher_input_counts.get(watcher_id, (0, 0))
+        detected = max(previous[0], int(detected))
+        admitted = min(detected, max(previous[1], int(admitted)))
+        self._watcher_input_counts[watcher_id] = (detected, admitted)
+        self._stats_cache = None
+
+    def _watcher_input_stats(self) -> Dict[str, int]:
+        counts = getattr(self, "_watcher_input_counts", {}).values()
+        detected = admitted = 0
+        for seen, accepted in counts:
+            detected += seen
+            admitted += accepted
+        return {"detected": detected, "admitted": admitted,
+                "waiting": detected - admitted}
 
     async def submit_input_jobs(self, jobs: List[Job]) -> bool:
         """Admit external input only; downstream submit_jobs never uses this gate.
@@ -2904,7 +2977,7 @@ class Coordinator:
 
             # Create a job
             job = Job(
-                job_id=next(_job_id_counter),
+                job_id=_new_job_id(),
                 job_type=job_type,
                 origin="manual",  # Use 'origin' instead of 'queue'
                 workflow=[f"slow:{job_type}"],
@@ -3005,7 +3078,7 @@ class Coordinator:
 
             # Create a job
             job = Job(
-                job_id=next(_job_id_counter),
+                job_id=_new_job_id(),
                 job_type="snp_analysis",
                 origin="manual",  # Use 'origin' instead of 'queue'
                 workflow=["slow:snp_analysis"],
@@ -3083,7 +3156,7 @@ class Coordinator:
             context = WorkflowContext(filepath=sample_dir, metadata=metadata)
 
             job = Job(
-                job_id=next(_job_id_counter),
+                job_id=_new_job_id(),
                 job_type="target_bam_finalize",
                 origin="manual",
                 workflow=["target:target_bam_finalize"],
@@ -3747,6 +3820,8 @@ class Coordinator:
                 # For each requested classification/slow type, allow at most
                 # one submitted at a time globally; keep at most one waiting.
                 for t in TRIGGERS.get("bed_conversion", []):
+                    if t == "mnpflex" and (req_types is None or t not in req_types):
+                        continue  # Live MNP-Flex is explicitly opt-in.
                     if req_types is not None and t not in req_types:
                         continue
                     if t not in CLASSIFICATION_TYPES:
@@ -3756,7 +3831,7 @@ class Coordinator:
                         q = job_queue_of(t)
                         j = self._classifier_refresh_job(
                             Job(
-                                next(_job_id_counter),
+                                _new_job_id(),
                                 t,
                                 q,
                                 [f"{q}:{t}"],
@@ -3830,7 +3905,7 @@ class Coordinator:
                         q = job_queue_of(t)
                         self._queue_cumulative_classifier_job(
                             Job(
-                                next(_job_id_counter),
+                                _new_job_id(),
                                 t,
                                 q,
                                 [f"{q}:{t}"],
@@ -3859,7 +3934,7 @@ class Coordinator:
                         downstream_context = _clone_workflow_context(ctx)
                         triggered_jobs.append(
                             Job(
-                                next(_job_id_counter),
+                                _new_job_id(),
                                 t,
                                 q,
                                 [f"{q}:{t}"],
@@ -4652,6 +4727,7 @@ class Coordinator:
             "active_top_by_duration": active_top_by_duration,
             "waiting_serialized": waiting_serialized,
             "waiting_global": waiting_global,
+            "watcher_input": self._watcher_input_stats(),
             "waiting_batcher": waiting_batcher,
             "waiting_classification": waiting_classification,
             "waiting_count_by_queue": waiting_count_by_queue,
@@ -5101,7 +5177,7 @@ def default_file_classifier(
         ctx.add_metadata("file_size", 0)
     ctx.add_metadata("original_workflow", plan)
 
-    job_id = next(_job_id_counter)
+    job_id = _new_job_id()
     first = plan[0]
     if ":" not in first:
         raise ValueError(f"Invalid workflow step: {first}")
@@ -5208,6 +5284,34 @@ async def submit_existing_paths(
     work_dir: Optional[str] = None,
     detect_barcodes: bool = True,
 ) -> None:
+    source_id = "scan-" + str(uuid.uuid4())
+    detected = admitted = 0
+    seen = set()
+    remaining = {}
+    job_files = {}
+
+    def discovered(path, jobs):
+        nonlocal detected
+        if jobs:
+            detected += 1
+            remaining[path] = len(jobs)
+            for job in jobs:
+                job_files[id(job)] = path
+
+    async def admit(jobs):
+        nonlocal admitted
+        await coord.report_watcher_input.remote(source_id, detected, admitted)
+        if not await coord.submit_input_jobs.remote(jobs):
+            return False
+        for job in jobs:
+            path = job_files.pop(id(job))
+            remaining[path] -= 1
+            if remaining[path] == 0:
+                admitted += 1
+                del remaining[path]
+        await coord.report_watcher_input.remote(source_id, detected, admitted)
+        return True
+
     # Fetch reference and target_panel once before processing files (performance optimization)
     coord_reference = None
     coord_target_panel = None
@@ -5242,6 +5346,10 @@ async def submit_existing_paths(
     for p in paths:
         pth = Path(p)
         if pth.is_file():
+            key = str(pth.resolve())
+            if key in seen:
+                continue
+            seen.add(key)
             if _matches_any_pattern(pth, patterns) and _matches_no_ignores(
                 pth, ignore_patterns
             ):
@@ -5270,6 +5378,7 @@ async def submit_existing_paths(
                 if coord_target_panel:
                     for j in jobs:
                         j.context.add_metadata("target_panel", coord_target_panel)
+                discovered(key, jobs)
                 seed_jobs += jobs
         elif pth.is_dir():
             # Stream directory walk in small batches; avoid building huge lists
@@ -5282,6 +5391,10 @@ async def submit_existing_paths(
                     f, ignore_patterns
                 ):
                     continue
+                key = str(f.resolve())
+                if key in seen:
+                    continue
+                seen.add(key)
                 jobs = default_file_classifier(
                     str(f),
                     plan,
@@ -5306,17 +5419,18 @@ async def submit_existing_paths(
                 if coord_target_panel:
                     for j in jobs:
                         j.context.add_metadata("target_panel", coord_target_panel)
+                discovered(key, jobs)
                 batch += jobs
                 if len(batch) >= 256:
                     while True:
-                        can_accept = await coord.submit_input_jobs.remote(batch)
+                        can_accept = await admit(batch)
                         if can_accept:
                             break
                         await asyncio.sleep(0.2)
                     batch = []
             if batch:
                 while True:
-                    can_accept = await coord.submit_input_jobs.remote(batch)
+                    can_accept = await admit(batch)
                     if can_accept:
                         break
                     await asyncio.sleep(0.2)
@@ -5326,10 +5440,17 @@ async def submit_existing_paths(
         for i in range(0, len(seed_jobs), BATCH):
             chunk = seed_jobs[i : i + BATCH]
             while True:
-                can_accept = await coord.submit_input_jobs.remote(chunk)
+                can_accept = await admit(chunk)
                 if can_accept:
                     break
                 await asyncio.sleep(0.2)
+
+
+def _watcher_input_detail(stats: Dict[str, Any]) -> str:
+    counts = stats.get("watcher_input", {})
+    return (f"Input: detected={counts.get('detected', 0)} "
+            f"admitted={counts.get('admitted', 0)} "
+            f"waiting={counts.get('waiting', 0)}")
 
 
 async def tqdm_monitor(coord, continuous: bool = False) -> None:
@@ -5447,7 +5568,7 @@ async def tqdm_monitor(coord, continuous: bool = False) -> None:
                 f"Wait:{s.get('waiting_global',0)} "
                 f"({waiting_queues_str}) | "
                 f"Done:{s['completed'] + s['failed']}/{total_with_waiting} | "
-                f"{fail_str} | Skip:{s['total_skipped']}"
+                f"{fail_str} | Skip:{s['total_skipped']} | {_watcher_input_detail(s)}"
             )
             overall.refresh()
 
@@ -5589,7 +5710,7 @@ async def rich_monitor(coord, continuous: bool = False) -> None:
                     f"[{', '.join([f'{k}:{v}' for k, v in sorted(queued_count_by_job_type.items(), key=lambda x: x[1], reverse=True)[:3]])}] | "
                     f"Wait:{s.get('waiting_global',0)} "
                     f"({', '.join([f'{k}:{v}' for k, v in sorted(waiting_count_by_queue.items(), key=lambda x: x[1], reverse=True)[:3]])}) | "
-                    f"{fail_detail} | Skip:{s['total_skipped']}"
+                    f"{fail_detail} | Skip:{s['total_skipped']} | {_watcher_input_detail(s)}"
                 ),
             )
 
@@ -5641,6 +5762,10 @@ class RayFileWatcher(FileSystemEventHandler):
         self.work_dir = work_dir
         self.reference = str(reference) if reference else None
         self.processed: set[str] = set()
+        self._watcher_id = str(uuid.uuid4())
+        self._detected_files = 0
+        self._admitted_files = 0
+        self._pending_file_jobs: Dict[str, int] = {}
         # Rate limiting / batching
         self._pending_jobs: List[Job] = []
         self._last_flush: float = time.time()
@@ -5670,6 +5795,16 @@ class RayFileWatcher(FileSystemEventHandler):
             return any(p.match(pt) for pt in self.patterns)
         return True
 
+    def _report_input_counts(self):
+        try:
+            self.coord.report_watcher_input.remote(
+                self._watcher_id, self._detected_files, self._admitted_files
+            )
+        except Exception:
+            logging.getLogger("robin.workflow").warning(
+                "Could not report watcher input counts", exc_info=True
+            )
+
     def _flush_if_needed(self, force: bool = False) -> None:
         try:
             if not self._pending_jobs:
@@ -5686,6 +5821,14 @@ class RayFileWatcher(FileSystemEventHandler):
                 while not ray.get(self.coord.submit_input_jobs.remote(batch)):
                     time.sleep(0.2)
                 del self._pending_jobs[:len(batch)]
+                for job in batch:
+                    filepath = getattr(getattr(job, "context", None), "filepath", None)
+                    if filepath in self._pending_file_jobs:
+                        self._pending_file_jobs[filepath] -= 1
+                        if self._pending_file_jobs[filepath] == 0:
+                            del self._pending_file_jobs[filepath]
+                            self._admitted_files += 1
+                self._report_input_counts()
                 self._last_flush = time.time()
         except Exception:
             logging.getLogger("robin.workflow").exception(
@@ -5737,6 +5880,11 @@ class RayFileWatcher(FileSystemEventHandler):
                         j.context.add_metadata("fail_only_bam_submission", True)
         except Exception:
             pass
+        # Count matched files that actually generated jobs, not duplicate events.
+        if jobs:
+            self._detected_files += 1
+            self._pending_file_jobs[fp] = len(jobs)
+            self._report_input_counts()
         # enqueue and flush under rate limiter
         self._pending_jobs.extend(jobs)
         self._flush_if_needed()
@@ -5895,6 +6043,8 @@ def _scan_watch_folder_for_sample_dirs(
             # Classifier outputs
             if (sample_dir / "sturgeon_scores.csv").exists():
                 return True
+            if (sample_dir / "sturgeon_v2_scores.csv").exists():
+                return True
             if (sample_dir / "NanoDX_scores.csv").exists() or (
                 sample_dir / "PanNanoDX_scores.csv"
             ).exists():
@@ -5906,6 +6056,8 @@ def _scan_watch_folder_for_sample_dirs(
             if (sample_dir / "lamprey_scores.csv").exists():
                 return True
             if (sample_dir / "tucan_scores.csv").exists():
+                return True
+            if (sample_dir / "mnpflex_scores.csv").exists():
                 return True
 
             # Common analysis directories

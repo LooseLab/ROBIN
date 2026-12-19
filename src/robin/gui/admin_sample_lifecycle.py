@@ -18,6 +18,7 @@ from robin.sample_lifecycle import (
     delete_sample_data,
     removal_status_label,
     result_to_audit_details,
+    reset_sample_snp_calling,
     validate_archive_destination,
 )
 
@@ -214,6 +215,16 @@ def build_sample_lifecycle_panel(launcher: "GUILauncher") -> None:
                     "flat no-caps outline"
                 )
                 with ui.row().classes("gap-2"):
+                    reset_snp_button = ui.button(
+                        "Reset SNP calling",
+                        icon="restart_alt",
+                        on_click=lambda: None,
+                    ).props("color=warning no-caps")
+                    complete_button = ui.button(
+                        "Mark interrupted complete",
+                        icon="task_alt",
+                        on_click=lambda: None,
+                    ).props("color=positive no-caps")
                     archive_button = ui.button(
                         "Archive selected",
                         icon="archive",
@@ -256,6 +267,99 @@ def build_sample_lifecycle_panel(launcher: "GUILauncher") -> None:
                                 type="warning",
                             )
                             return
+
+                    if kind == "complete":
+                        changed, error = launcher._mark_interrupted_sample_complete(
+                            sample_id
+                        )
+                        if not changed:
+                            ui.notify(error, type="warning")
+                            refresh_table()
+                            confirm_dialog.close()
+                            return
+                        record = _sample_record(sample_id)
+                        unfinished = int(record.unfinished_jobs) if record else 0
+                        launcher._audit_log(
+                            event_type="sample.marked_complete",
+                            user_id=launcher._get_current_user_id(),
+                            target_type="sample",
+                            target_id=sample_id,
+                            details={"unfinished_jobs": unfinished},
+                        )
+                        ui.notify(
+                            f"Marked interrupted sample {sample_id} complete.",
+                            type="positive",
+                        )
+                        refresh_table()
+                        confirm_dialog.close()
+                        confirm_typed.value = ""
+                        confirm_typed.set_visibility(False)
+                        return
+
+                    if kind == "reset_snp":
+                        work_path = _require_work_dir(launcher)
+                        if work_path is None:
+                            return
+                        if (
+                            getattr(launcher, "_snp_analysis_running_sample", None)
+                            == sample_id
+                        ):
+                            ui.notify(
+                                "SNP analysis is currently running for this sample.",
+                                type="warning",
+                            )
+                            return
+
+                        confirm_dialog.close()
+                        with ui.dialog().props("persistent") as progress_dialog:
+                            with ui.card().classes("robin-dialog-surface p-4 md:p-5"):
+                                with ui.row().classes("items-center gap-3"):
+                                    ui.spinner(size="lg")
+                                    progress_label = ui.label(
+                                        f"Resetting SNP calling for {sample_id}…"
+                                    ).classes("classification-insight-model")
+                        progress_dialog.open()
+                        try:
+                            result = await asyncio.to_thread(
+                                reset_sample_snp_calling, work_path, sample_id
+                            )
+                            launcher._set_pipeline_status(
+                                sample_id,
+                                phase="SNP reset",
+                                progress=0.0,
+                                detail="SNP outputs removed; ready to rerun",
+                            )
+                            launcher._audit_log(
+                                event_type="sample.snp_reset",
+                                user_id=launcher._get_current_user_id(),
+                                target_type="sample",
+                                target_id=sample_id,
+                                details=result_to_audit_details(result),
+                            )
+                            ui.notify(
+                                f"Reset SNP calling for {sample_id}. You can now run it again.",
+                                type="positive",
+                            )
+                            refresh_table()
+                        except Exception as exc:
+                            logger.exception(
+                                "Sample %s failed (reset_snp)", sample_id, exc_info=exc
+                            )
+                            launcher._audit_log(
+                                event_type="sample.snp_reset.failed",
+                                result="failure",
+                                user_id=launcher._get_current_user_id(),
+                                target_type="sample",
+                                target_id=sample_id,
+                                details={"error": str(exc)},
+                                error_code=type(exc).__name__,
+                            )
+                            ui.notify(str(exc), type="negative")
+                        finally:
+                            progress_dialog.close()
+                            confirm_typed.value = ""
+                            confirm_typed.set_visibility(False)
+                        return
 
                     work_path = _require_work_dir(launcher)
                     if work_path is None:
@@ -378,6 +482,56 @@ def build_sample_lifecycle_panel(launcher: "GUILauncher") -> None:
                 record = _sample_record(sample_id)
                 origin = record.origin if record is not None else ""
                 unfinished = int(record.unfinished_jobs) if record is not None else 0
+                if kind == "complete":
+                    if origin != "Interrupted":
+                        ui.notify(
+                            "Only interrupted samples can be marked complete.",
+                            type="warning",
+                        )
+                        return
+                    if record is not None and (
+                        record.active_jobs > 0 or record.pending_jobs > 0
+                    ):
+                        ui.notify(
+                            "The sample still has active or pending jobs.",
+                            type="warning",
+                        )
+                        return
+                    caution = f"{sample_id} was interrupted by a restart. "
+                    if unfinished > 0:
+                        noun = "job" if unfinished == 1 else "jobs"
+                        caution += (
+                            f"{unfinished} {noun} will remain recorded as unfinished. "
+                        )
+                    confirm_title.set_text("Mark interrupted run complete?")
+                    confirm_body.set_text(
+                        f"{caution}This manually changes the run status to Complete; "
+                        "it does not recreate unfinished work."
+                    )
+                    confirm_typed.set_visibility(True)
+                    confirm_typed.value = ""
+                    confirm_dialog.open()
+                    return
+                if kind == "reset_snp":
+                    if (
+                        getattr(launcher, "_snp_analysis_running_sample", None)
+                        == sample_id
+                    ):
+                        ui.notify(
+                            "SNP analysis is currently running for this sample.",
+                            type="warning",
+                        )
+                        return
+                    confirm_title.set_text("Reset SNP calling for this sample?")
+                    confirm_body.set_text(
+                        f"This removes {sample_id}/clair3/ and all SNP/INDEL calling "
+                        "and annotation outputs. target.bam, target BED files, and "
+                        "other analyses will be preserved. Type the library ID to continue."
+                    )
+                    confirm_typed.set_visibility(True)
+                    confirm_typed.value = ""
+                    confirm_dialog.open()
+                    return
                 if origin == "Live":
                     caution = f"{sample_id} is still marked as a live run. "
                 elif origin == "Interrupted" and unfinished > 0:
@@ -435,3 +589,5 @@ def build_sample_lifecycle_panel(launcher: "GUILauncher") -> None:
 
             archive_button.on_click(lambda: _open_confirm("archive"))
             delete_button.on_click(lambda: _open_confirm("delete"))
+            complete_button.on_click(lambda: _open_confirm("complete"))
+            reset_snp_button.on_click(lambda: _open_confirm("reset_snp"))

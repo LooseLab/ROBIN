@@ -274,6 +274,10 @@ class MGMTSection(ReportSection):
             prediction_score = (
                 mgmt_results["pred"].iloc[0] if "pred" in mgmt_results.columns else None
             )
+            if prediction_score is not None:
+                prediction_score = float(prediction_score)
+                if prediction_score > 1.0:
+                    prediction_score /= 100.0
 
             # Create analysis summary table
             summary_data = []
@@ -319,7 +323,7 @@ class MGMTSection(ReportSection):
                     [
                         Paragraph("Score:", self.styles.styles["Normal"]),
                         Paragraph(
-                            f"{prediction_score:.1f}%",
+                            f"{prediction_score:.2f}",
                             ParagraphStyle(
                                 "ValueStyle",
                                 parent=self.styles.styles["Normal"],
@@ -721,7 +725,7 @@ class MGMTSection(ReportSection):
             if methylation_average is not None:
                 summary_text.append(f"Average methylation: {methylation_average:.1f}%")
             if prediction_score is not None:
-                summary_text.append(f"Prediction score: {prediction_score:.1f}%")
+                summary_text.append(f"Prediction score: {prediction_score:.2f}")
 
             self.summary_elements.append(
                 Paragraph(" | ".join(summary_text), self.styles.styles["Normal"])
@@ -744,7 +748,7 @@ class MGMTSection(ReportSection):
                     if methylation_average is not None
                     else None
                 ),
-                "PredictionScorePercent": (
+                "PredictionScore": (
                     round(float(prediction_score), 2) if prediction_score is not None else None
                 ),
                 "ResultsFile": "final_mgmt.csv" if last_seen == 999999 else (f"{last_seen}_mgmt.csv" if last_seen else None),

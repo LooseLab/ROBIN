@@ -172,13 +172,13 @@ except ImportError:  # pragma: no cover
 
 
 def _confidence_thresholds_for_classifier(classifier_key: str) -> Dict[str, float]:
-    """Per-classifier medium / high bands (percent), from classification_config."""
+    """Per-classifier medium / high bands as fractions, from classification_config."""
     raw = CLASSIFIER_CONFIDENCE_THRESHOLDS.get(
         classifier_key, DEFAULT_CONFIDENCE_THRESHOLDS
     )
     return {
-        "medium": float(raw.get("medium", 50.0)),
-        "high": float(raw.get("high", 80.0)),
+        "medium": float(raw.get("medium", 0.50)),
+        "high": float(raw.get("high", 0.80)),
     }
 
 
@@ -284,7 +284,7 @@ def _bar_chart_mark_line(
                 "xAxis": medium,
                 "label": {
                     "show": True,
-                    "formatter": f"Medium ({medium:.0f}%)",
+                    "formatter": f"Medium ({medium:.2f})",
                     "position": "insideEndTop",
                 },
             },
@@ -292,7 +292,7 @@ def _bar_chart_mark_line(
                 "xAxis": high,
                 "label": {
                     "show": True,
-                    "formatter": f"High ({high:.0f}%)",
+                    "formatter": f"High ({high:.2f})",
                     "position": "insideEndTop",
                 },
             },
@@ -308,10 +308,11 @@ try:
         CLASSIFICATION_STEPS,
     )
 except ImportError:
-    get_visible_classification_steps = lambda *a, **k: {"sturgeon", "nanodx", "random_forest", "pannanodx", "marlin", "lamprey", "tucan"}  # type: ignore[assignment]
+    get_visible_classification_steps = lambda *a, **k: {"sturgeon", "sturgeon_v2", "nanodx", "random_forest", "pannanodx", "marlin", "lamprey", "tucan"}  # type: ignore[assignment]
     launcher_visibility_context = lambda launcher: (None, None, "user")  # type: ignore[assignment]
     CLASSIFICATION_STEPS = {
         "sturgeon": "Sturgeon",
+        "sturgeon_v2": "Sturgeon v2",
         "nanodx": "CrossNN",
         "random_forest": "Random Forest",
         "pannanodx": "PanCrossNN",
@@ -322,7 +323,7 @@ except ImportError:
 
 
 def add_classification_section(sample_dir: Path, launcher: Any = None) -> None:
-    """Build the Classification section (Sturgeon, CrossNN, PanCrossNN, RF, MARLIN, Lamprey, Tucan)."""
+    """Build the Classification section (Sturgeon, Sturgeon v2, CrossNN, PanCrossNN, RF, MARLIN, Lamprey, Tucan)."""
     # Get workflow steps from launcher if available
     workflow_steps, display_config, viewer_role = launcher_visibility_context(launcher)
     enabled_classification_steps = get_visible_classification_steps(
@@ -334,6 +335,7 @@ def add_classification_section(sample_dir: Path, launcher: Any = None) -> None:
     # Map workflow step names to tool display names
     tool_to_step_map = {
         "Sturgeon": "sturgeon",
+        "Sturgeon v2": "sturgeon_v2",
         "CrossNN": "nanodx",
         "PanCrossNN": "pannanodx",
         "Random Forest": "random_forest",
@@ -350,9 +352,10 @@ def add_classification_section(sample_dir: Path, launcher: Any = None) -> None:
         )
         tool_to_file = {
             "Sturgeon": {"file": "sturgeon_scores.csv", "mode": "fraction"},
+            "Sturgeon v2": {"file": "sturgeon_v2_scores.csv", "mode": "fraction"},
             "CrossNN": {"file": "NanoDX_scores.csv", "mode": "fraction"},
             "PanCrossNN": {"file": "PanNanoDX_scores.csv", "mode": "fraction"},
-            "Random Forest": {"file": "random_forest_scores.csv", "mode": "percent"},
+            "Random Forest": {"file": "random_forest_scores.csv", "mode": "legacy_percent"},
             "MARLIN": {"file": "marlin_scores.csv", "mode": "fraction"},
             "Lamprey (research)": {"file": "lamprey_scores.csv", "mode": "fraction"},
             "Tucan": {"file": "tucan_scores.csv", "mode": "fraction"},
@@ -372,6 +375,7 @@ def add_classification_section(sample_dir: Path, launcher: Any = None) -> None:
                 summary_labels = None
                 tool_icon = {
                     "Sturgeon": "psychology",
+                    "Sturgeon v2": "psychology",
                     "CrossNN": "biotech",
                     "PanCrossNN": "science",
                     "Random Forest": "forest",
@@ -391,7 +395,7 @@ def add_classification_section(sample_dir: Path, launcher: Any = None) -> None:
                                 st_class = ui.label(
                                     "Sturgeon classification: Unknown"
                                 ).classes("classification-insight-result text-sm")
-                                st_conf = ui.label("Confidence: --%").classes(
+                                st_conf = ui.label("Confidence: --").classes(
                                     "classification-insight-meta"
                                 )
                                 st_probes = ui.label("Probes: --").classes(
@@ -414,7 +418,7 @@ def add_classification_section(sample_dir: Path, launcher: Any = None) -> None:
                                 ndx_class = ui.label(
                                     f"{tool_name} classification: Unknown"
                                 ).classes("classification-insight-result text-sm")
-                                ndx_conf = ui.label("Confidence: --%").classes(
+                                ndx_conf = ui.label("Confidence: --").classes(
                                     "classification-insight-meta"
                                 )
                                 ndx_feats = ui.label("Probes: --").classes(
@@ -425,7 +429,13 @@ def add_classification_section(sample_dir: Path, launcher: Any = None) -> None:
                             "conf": ndx_conf,
                             "probes": ndx_feats,
                         }
-                elif tool_name in ("Random Forest", "MARLIN", "Lamprey (research)", "Tucan"):
+                elif tool_name in (
+                    "Sturgeon v2",
+                    "Random Forest",
+                    "MARLIN",
+                    "Lamprey (research)",
+                    "Tucan",
+                ):
                     with ui.element("div").classes(
                         "robin-card robin-card--informational classification-insight-card w-full min-w-0 mb-2"
                     ):
@@ -435,6 +445,7 @@ def add_classification_section(sample_dir: Path, launcher: Any = None) -> None:
                             ui.icon(tool_icon).classes("classification-insight-icon")
                             with ui.column().classes("gap-1 flex-1 min-w-0"):
                                 label_prefix = {
+                                    "Sturgeon v2": "Sturgeon v2",
                                     "Random Forest": "Forest",
                                     "MARLIN": "MARLIN",
                                     "Lamprey (research)": "Lamprey",
@@ -443,7 +454,7 @@ def add_classification_section(sample_dir: Path, launcher: Any = None) -> None:
                                 rf_class = ui.label(
                                     f"{label_prefix} classification: Unknown"
                                 ).classes("classification-insight-result text-sm")
-                                rf_conf = ui.label("Confidence: --%").classes(
+                                rf_conf = ui.label("Confidence: --").classes(
                                     "classification-insight-meta"
                                 )
                                 rf_feats = ui.label("Features: --").classes(
@@ -475,7 +486,7 @@ def add_classification_section(sample_dir: Path, launcher: Any = None) -> None:
                         "tooltip": {
                             "trigger": "axis",
                             "axisPointer": {"type": "shadow"},
-                            "formatter": "{b}\nConfidence: {c}%",
+                            "formatter": "{b}\nConfidence: {c}",
                             "backgroundColor": _TOOLTIP_DARK_BG,
                             "borderColor": _TOOLTIP_DARK_BORDER,
                             "borderWidth": 1,
@@ -491,10 +502,10 @@ def add_classification_section(sample_dir: Path, launcher: Any = None) -> None:
                         "xAxis": {
                             "type": "value",
                             "min": 0,
-                            "max": 100,
-                            "interval": 20,
+                            "max": 1,
+                            "interval": 0.2,
                             "axisLabel": {
-                                "formatter": "{value}%",
+                                "formatter": "{value}",
                                 "color": pal["axis"],
                             },
                         },
@@ -517,7 +528,7 @@ def add_classification_section(sample_dir: Path, launcher: Any = None) -> None:
                                 "label": {
                                     "show": True,
                                     "position": "right",
-                                    "formatter": "{c}%",
+                                    "formatter": "{c}",
                                     "color": pal["bar_label"],
                                 },
                                 "markLine": _bar_chart_mark_line(
@@ -590,9 +601,9 @@ def add_classification_section(sample_dir: Path, launcher: Any = None) -> None:
                         "yAxis": {
                             "type": "value",
                             "min": 0,
-                            "max": 100,
+                            "max": 1,
                             "axisLabel": {
-                                "formatter": "{value}%",
+                                "formatter": "{value}",
                                 "color": pal["axis"],
                             },
                             "splitLine": {
@@ -693,8 +704,8 @@ def add_classification_section(sample_dir: Path, launcher: Any = None) -> None:
                 for k in numeric_keys:
                     try:
                         v = float(rows[-1].get(k, 0))
-                        if mode == "fraction":
-                            v *= 100.0
+                        if v > 1.0:
+                            v /= 100.0
                         last_scores[k] = round(v, 2)
                     except Exception:
                         pass
@@ -716,8 +727,8 @@ def add_classification_section(sample_dir: Path, launcher: Any = None) -> None:
                     for k in numeric_keys:
                         try:
                             vv = float(r.get(k, 0))
-                            if mode == "fraction":
-                                vv *= 100.0
+                            if vv > 1.0:
+                                vv /= 100.0
                             series_map[k].append([x_val, round(vv, 2)])
                         except Exception:
                             series_map[k].append([x_val, 0])
@@ -868,7 +879,7 @@ def add_classification_section(sample_dir: Path, launcher: Any = None) -> None:
                     "markArea": {
                         "silent": True,
                         "itemStyle": {"color": _z_green, "borderWidth": 0},
-                        "data": [[{"yAxis": high_t}, {"yAxis": 100}]],
+                        "data": [[{"yAxis": high_t}, {"yAxis": 1}]],
                     },
                     "z": 1,
                 },
@@ -893,7 +904,7 @@ def add_classification_section(sample_dir: Path, launcher: Any = None) -> None:
                             {
                                 "yAxis": medium_t,
                                 "label": {
-                                    "formatter": f"Medium ({medium_t:.0f}%)",
+                                    "formatter": f"Medium ({medium_t:.2f})",
                                     "show": True,
                                     "position": "end",
                                 },
@@ -901,7 +912,7 @@ def add_classification_section(sample_dir: Path, launcher: Any = None) -> None:
                             {
                                 "yAxis": high_t,
                                 "label": {
-                                    "formatter": f"High ({high_t:.0f}%)",
+                                    "formatter": f"High ({high_t:.2f})",
                                     "show": True,
                                     "position": "end",
                                 },
@@ -1016,7 +1027,7 @@ def add_classification_section(sample_dir: Path, launcher: Any = None) -> None:
                         labels_map["class"].set_text(
                             f"{tool_name} classification: {best_label}"
                         )
-                    labels_map["conf"].set_text(f"Confidence: {best_value:.2f}%")
+                    labels_map["conf"].set_text(f"Confidence: {best_value:.2f}")
                     try:
                         npv = data.get("number_probes")
                         if npv is not None:
@@ -1033,7 +1044,7 @@ def add_classification_section(sample_dir: Path, launcher: Any = None) -> None:
                     if exp and top:
                         best_label, best_value = top[0]
                         exp.props(
-                            f'label="{tool_name} — {best_label} ({round(best_value, 2)}%)"'
+                            f'label="{tool_name} — {best_label} ({round(best_value, 2)})"'
                         )
                 except Exception:
                     pass

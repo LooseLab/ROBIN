@@ -100,6 +100,17 @@ def _render_paged_df_table(
         start = (page - 1) * rpp
         end = start + rpp
         positions = page_state["filtered_positions"]
+        sort_by = str(pag.get("sortBy") or "")
+        if sort_by in source_df.columns:
+            sortable = source_df.iloc[positions].copy()
+            sortable["__source_position"] = positions
+            sortable = sortable.sort_values(
+                by=sort_by,
+                ascending=not bool(pag.get("descending", False)),
+                na_position="last",
+                kind="mergesort",
+            )
+            positions = sortable["__source_position"].tolist()
         slice_pos = positions[start:end]
         page_rows = (
             source_df.iloc[slice_pos].reset_index(drop=True).to_dict("records")
@@ -148,7 +159,8 @@ def _render_paged_df_table(
         search_input.on("update:model-value", lambda e: _apply_search(getattr(e, "value", "")))
 
     for col in table.columns:
-        col["sortable"] = False
+        if col.get("field") in {"action", "details"}:
+            col["sortable"] = False
 
     _fill_from_pagination(init_pagination)
     try:
@@ -970,6 +982,7 @@ def add_sample_details_target_genes(launcher: Any, sample_dir: Path) -> None:
     from robin.gui.client_notify import schedule_after_page_sent
     from robin.gui.theme import (
         clamp_qtable_server_pagination,
+        sort_row_positions,
         styled_server_paged_table,
         wire_qtable_server_pagination_handlers,
     )
@@ -1023,11 +1036,11 @@ def add_sample_details_target_genes(launcher: Any, sample_dir: Path) -> None:
                     "classification-insight-meta w-full mb-2"
                 )
                 columns = [
-                    {"name": "name", "label": "Gene Name", "field": "name", "sortable": False},
-                    {"name": "chrom", "label": "Chromosome", "field": "chrom", "sortable": False},
-                    {"name": "startpos", "label": "Start", "field": "startpos", "sortable": False},
-                    {"name": "endpos", "label": "End", "field": "endpos", "sortable": False},
-                    {"name": "coverage", "label": "Coverage (x)", "field": "coverage", "sortable": False},
+                    {"name": "name", "label": "Gene Name", "field": "name", "sortable": True},
+                    {"name": "chrom", "label": "Chromosome", "field": "chrom", "sortable": True},
+                    {"name": "startpos", "label": "Start", "field": "startpos", "sortable": True},
+                    {"name": "endpos", "label": "End", "field": "endpos", "sortable": True},
+                    {"name": "coverage", "label": "Coverage (x)", "field": "coverage", "sortable": True},
                     {"name": "action", "label": "View in IGV", "field": "action", "sortable": False},
                 ]
                 gene_preview_mode = len(table_data) > 50_000
@@ -1069,7 +1082,12 @@ def add_sample_details_target_genes(launcher: Any, sample_dir: Path) -> None:
                     rpp = int(pag["rowsPerPage"])
                     page = int(pag["page"])
                     start = (page - 1) * rpp
-                    positions = gene_page_state["filtered_positions"][start : start + rpp]
+                    positions = sort_row_positions(
+                        gene_rows_source,
+                        gene_page_state["filtered_positions"],
+                        pag.get("sortBy"),
+                        pag.get("descending", False),
+                    )[start : start + rpp]
                     gene_table.rows = [gene_rows_source[i] for i in positions]
                     gene_table.pagination = pag
                     gene_table.update()
@@ -1103,9 +1121,8 @@ def add_sample_details_target_genes(launcher: Any, sample_dir: Path) -> None:
                         gene_search_input = ui.input(placeholder="Search genes...").props(
                             "type=search dense clearable"
                         )
-                        gene_search_input.on(
-                            "update:model-value",
-                            lambda e: _apply_gene_search(getattr(e, "value", "")),
+                        gene_search_input.on_value_change(
+                            lambda e: _apply_gene_search(str(e.value or ""))
                         )
                         with gene_search_input.add_slot("append"):
                             ui.icon("search")
@@ -2157,17 +2174,14 @@ def add_igv_viewer(launcher: Any, sample_dir: Path) -> None:
 
                             bed_filename = bed_file_mapping.get(target_panel, f"{target_panel}_panel_name_uniq.bed")
 
-                            # Try to find the BED file in robin resources
+                            # Custom panels live outside the package; shipped panels stay in resources.
                             try:
-                                from robin import resources
-                                bed_file_path = os.path.join(
-                                    os.path.dirname(os.path.abspath(resources.__file__)),
-                                    bed_filename
-                                )
-                                if not os.path.exists(bed_file_path):
-                                    bed_file_path = None
+                                from robin.utils.sequencing_files import resolve_panel_bed_path
+
+                                found = resolve_panel_bed_path(target_panel)
+                                bed_file_path = str(found) if found is not None else None
                             except Exception:
-                                pass
+                                bed_file_path = None
 
                             # Fallback paths
                             if not bed_file_path:
@@ -3931,13 +3945,12 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
                 else:
                     bed_filename = "Unknown"
 
-                # Verify the BED file exists in robin.resources
+                # Verify the BED file exists (external custom panel or packaged panel).
                 if bed_filename and bed_filename != "Unknown":
                     try:
-                        from robin import resources
-                        resources_dir = os.path.dirname(os.path.abspath(resources.__file__))
-                        bed_path = os.path.join(resources_dir, bed_filename)
-                        if not os.path.exists(bed_path):
+                        from robin.utils.external_resources import resolve_panel_file
+
+                        if resolve_panel_file(bed_filename) is None:
                             # File doesn't exist, but we'll still show the expected filename
                             # This helps users understand what file should be present
                             pass
@@ -4965,17 +4978,14 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
 
                                     bed_filename = bed_file_mapping.get(target_panel, f"{target_panel}_panel_name_uniq.bed")
 
-                                    # Try to find the BED file in robin resources
+                                    # Custom panels live outside the package; shipped panels stay in resources.
                                     try:
-                                        from robin import resources
-                                        bed_file_path = os.path.join(
-                                            os.path.dirname(os.path.abspath(resources.__file__)),
-                                            bed_filename
-                                        )
-                                        if not os.path.exists(bed_file_path):
-                                            bed_file_path = None
+                                        from robin.utils.sequencing_files import resolve_panel_bed_path
+
+                                        found = resolve_panel_bed_path(target_panel)
+                                        bed_file_path = str(found) if found is not None else None
                                     except Exception:
-                                        pass
+                                        bed_file_path = None
 
                                     # Fallback paths
                                     if not bed_file_path:

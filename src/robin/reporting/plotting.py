@@ -406,22 +406,63 @@ def _normalise_coverage_to_cnv_axis(
     return float(scale_mean_cnv) * ratio
 
 
-def _panel_label_matches_configured(label: str, configured_genes: Sequence[str]) -> bool:
-    """True when a panel target label matches a configured ``[cnv].genes`` symbol."""
-    key = str(label).strip().casefold()
-    if not key:
-        return False
-    for gene in configured_genes:
-        want = str(gene).strip().casefold()
-        if not want:
+def _panel_name_symbols(name: str) -> List[str]:
+    """Split a panel target name into gene symbols.
+
+    ``CDK4,MIR6759,TSPAN31`` is three symbols. A transcript suffix such as
+    ``EGFR_NM_005228`` stays on its symbol so the usual prefix match still applies.
+    """
+    symbols: List[str] = []
+    seen: set[str] = set()
+    for part in str(name).split(","):
+        symbol = part.strip()
+        if not symbol or symbol.casefold() == "nan":
             continue
-        if key == want:
-            return True
-        if key.startswith(f"{want}_") or key.startswith(f"{want}-") or key.startswith(
-            f"{want} "
-        ):
-            return True
-    return False
+        key = symbol.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        symbols.append(symbol)
+    return symbols
+
+
+def _panel_row_symbols(gene_row) -> List[str]:
+    """Return every gene symbol stored on a panel-target row."""
+    for key in ("gene", "name", "target"):
+        if key in gene_row.index and pd.notna(gene_row[key]):
+            raw = str(gene_row[key]).strip()
+            if raw and raw.casefold() != "nan":
+                return _panel_name_symbols(raw)
+    return []
+
+
+def _symbol_matches_configured_gene(symbol: str, gene: str) -> bool:
+    """True when one panel symbol is a configured gene, ignoring case."""
+    key = str(symbol).strip().casefold()
+    want = str(gene).strip().casefold()
+    if not key or not want:
+        return False
+    if key == want:
+        return True
+    return key.startswith((f"{want}_", f"{want}-", f"{want} "))
+
+
+def _matched_configured_genes(label: str, configured_genes: Sequence[str]) -> List[str]:
+    """Configured genes that appear in a panel name, in TOML order."""
+    symbols = _panel_name_symbols(label)
+    if not symbols:
+        return []
+    matched: List[str] = []
+    for gene in configured_genes:
+        want = str(gene).strip()
+        if want and any(_symbol_matches_configured_gene(symbol, want) for symbol in symbols):
+            matched.append(want)
+    return matched
+
+
+def _panel_label_matches_configured(label: str, configured_genes: Sequence[str]) -> bool:
+    """True when any comma-separated panel symbol matches a ``[cnv].genes`` name."""
+    return bool(_matched_configured_genes(label, configured_genes))
 
 
 def _chromosome_gene_label_font_size(preferred: Optional[int] = None) -> int:
@@ -517,20 +558,29 @@ def _annotate_configured_panel_points(
     use_log2: bool,
     configured_genes: Sequence[str],
 ) -> List[Dict[str, Any]]:
-    """Keep configured ``[cnv].genes`` targets that have finite coverage."""
+    """Keep configured ``[cnv].genes`` targets that have finite coverage.
+
+    A panel name such as ``CDK4,MIR6759,TSPAN31`` matches when any symbol is
+    configured. Each match is labeled with that gene, not the whole list.
+    """
     annotated: List[Dict[str, Any]] = []
     for point in panel_points:
-        if not _panel_label_matches_configured(point["label"], configured_genes):
+        panel_name = str(point.get("panel_name") or point.get("label") or "")
+        matched = _matched_configured_genes(panel_name, configured_genes)
+        if not matched:
             continue
         coverage_val = point.get("coverage_val")
         if coverage_val is None or not np.isfinite(coverage_val):
             continue
-        annotated.append(
-            {
-                **point,
-                "direction": _gene_cnv_direction(point, regions, use_log2=use_log2),
-            }
-        )
+        direction = _gene_cnv_direction(point, regions, use_log2=use_log2)
+        for gene in matched:
+            annotated.append(
+                {
+                    **point,
+                    "label": gene,
+                    "direction": direction,
+                }
+            )
     return annotated
 
 
@@ -1634,14 +1684,20 @@ def cnv_genome_landscape_image_size_pt(
     return width, height
 
 
-def _panel_target_label(gene_row) -> str:
-    """Return the display label for a target-panel region."""
+def _panel_target_name(gene_row) -> str:
+    """Return the raw panel-target name, including comma-separated symbols."""
     for key in ("gene", "name", "target"):
         if key in gene_row.index and pd.notna(gene_row[key]):
             raw = str(gene_row[key]).strip()
-            if raw and raw.lower() != "nan":
-                return raw.split(",")[0].strip()
+            if raw and raw.casefold() != "nan":
+                return raw
     return ""
+
+
+def _panel_target_label(gene_row) -> str:
+    """Return the display label for a target-panel region."""
+    symbols = _panel_name_symbols(_panel_target_name(gene_row))
+    return symbols[0] if symbols else ""
 
 
 def _coverage_for_panel_target(
@@ -1664,12 +1720,12 @@ def _coverage_for_panel_target(
     if not overlapping.empty:
         return float(overlapping["coverage"].max())
 
-    label = _panel_target_label(gene_row)
-    if not label:
+    wanted = {symbol.casefold() for symbol in _panel_row_symbols(gene_row)}
+    if not wanted:
         return None
     for _, row in chrom_matches.iterrows():
-        names = [name.strip() for name in str(row["name"]).split(",") if name.strip()]
-        if label in names:
+        names = {symbol.casefold() for symbol in _panel_name_symbols(str(row["name"]))}
+        if wanted & names:
             return float(row["coverage"])
     return None
 
@@ -1696,7 +1752,9 @@ def _collect_panel_gene_points(
     gain_thr, _ = get_cnv_thresholds("chr1", "Female")
 
     for _, gene_row in genes.iterrows():
-        label_text = _panel_target_label(gene_row)
+        panel_name = _panel_target_name(gene_row)
+        symbols = _panel_name_symbols(panel_name)
+        label_text = symbols[0] if symbols else ""
         if not label_text:
             continue
 
@@ -1729,6 +1787,7 @@ def _collect_panel_gene_points(
         points.append(
             {
                 "label": label_text,
+                "panel_name": panel_name,
                 "mid_mb": mid_mb,
                 "cnv_val": cnv_val,
                 "coverage_val": coverage_val,
@@ -1746,6 +1805,11 @@ def _collect_panel_gene_points(
         if point.get("coverage_val") is not None:
             prev = existing.get("coverage_val")
             existing["coverage_val"] = max(prev or 0.0, point["coverage_val"])
+        existing["panel_name"] = ",".join(
+            _panel_name_symbols(
+                f"{existing.get('panel_name', '')},{point.get('panel_name', '')}"
+            )
+        )
 
     return list(merged.values())
 

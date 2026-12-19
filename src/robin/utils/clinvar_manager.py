@@ -26,25 +26,19 @@ CLINVAR_VCF_GZ_NAME = "clinvar.vcf.gz"
 CLINVAR_VCF_GZ_TBI_NAME = "clinvar.vcf.gz.tbi"
 CLINVAR_META_NAME = "clinvar.vcf.gz.meta.json"
 SAMPLE_CLINVAR_PROVENANCE_NAME = "clinvar_provenance.json"
+ENV_CACHE_DIR = "ROBIN_CLINVAR_CACHE_DIR"
 
 
 def get_resources_dir() -> Path:
-    """
-    Return the on-disk directory backing the `robin.resources` package.
+    """Directory for the ClinVar VCF, outside the ROBIN package.
 
-    Notes:
-    - This is expected to be writable in the typical ROBIN dev / workstation setup.
-    - If it is not writable, the downloader will raise.
+    The default is ``~/.robin/resources/clinvar``. Set ``ROBIN_RESOURCES_DIR``
+    to move the root (Docker images use ``/opt/robin-assets``). A copy left in
+    ``robin/resources`` by an older install is moved here on first use.
     """
+    from robin.utils.external_resources import get_clinvar_dir
 
-    # Avoid importing `robin` at runtime.
-    # `robin/__init__.py` imports analysis modules and can fail if optional
-    # dependencies are not installed in minimal environments.
-    this_file = Path(__file__).resolve()
-    resources_dir = this_file.parent.parent / "resources"
-    if not resources_dir.exists():
-        raise RuntimeError(f"ROBIN resources directory not found: {resources_dir}")
-    return resources_dir
+    return get_clinvar_dir()
 
 
 def _file_ok(path: Path) -> bool:
@@ -78,8 +72,79 @@ def _file_sha256(path: Path, *, chunk_size: int = 1024 * 1024) -> str:
     return digest.hexdigest()
 
 
-def _meta_path(resources_dir: Path) -> Path:
+def get_clinvar_cache_dir() -> Path:
+    """Writable directory for generated ClinVar metadata.
+
+    The ClinVar VCF stays in the external resources directory, which may be
+    read-only inside a container image. ``ROBIN_CLINVAR_METADATA_DIR`` or
+    ``ROBIN_CLINVAR_CACHE_DIR`` overrides
+    the location; otherwise the file is stored under the user cache
+    (``$XDG_CACHE_HOME/robin/clinvar`` or ``~/.cache/robin/clinvar``).
+    """
+    override = (os.environ.get("ROBIN_CLINVAR_METADATA_DIR")
+                or os.environ.get(ENV_CACHE_DIR) or "").strip()
+    if override:
+        path = Path(override).expanduser()
+    else:
+        cache_home = (os.environ.get("XDG_CACHE_HOME") or "").strip()
+        if cache_home:
+            path = Path(cache_home).expanduser() / "robin" / "clinvar"
+        else:
+            path = Path.home() / ".cache" / "robin" / "clinvar"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _cache_meta_path(cache_dir: Optional[Path] = None) -> Optional[Path]:
+    """Return the cache sidecar path, or None when the cache cannot be created."""
+    try:
+        directory = cache_dir if cache_dir is not None else get_clinvar_cache_dir()
+    except OSError as exc:
+        logger.warning("Could not use ClinVar metadata cache: %s", exc)
+        return None
+    return directory / CLINVAR_META_NAME
+
+
+def _legacy_meta_path(resources_dir: Path) -> Path:
+    """Sidecar written beside the VCF by older releases."""
     return resources_dir / CLINVAR_META_NAME
+
+
+def _read_metadata_file(path: Path) -> Optional[dict[str, Any]]:
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, TypeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _cached_metadata_matches(cached: dict[str, Any], gz_path: Path, current_mtime: float) -> bool:
+    if cached.get("file_mtime_unix") != current_mtime:
+        return False
+    local_path = cached.get("local_path")
+    if local_path and str(local_path) != str(gz_path):
+        return False
+    return True
+
+
+def _write_clinvar_metadata(
+    metadata: dict[str, Any],
+    *,
+    cache_dir: Optional[Path] = None,
+) -> Optional[Path]:
+    """Persist metadata in the user cache. A failed write must not abort callers."""
+    try:
+        meta_path = _cache_meta_path(cache_dir)
+        if meta_path is None:
+            return None
+        meta_path.parent.mkdir(parents=True, exist_ok=True)
+        meta_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+        return meta_path
+    except OSError as exc:
+        logger.warning("Could not write ClinVar metadata cache: %s", exc)
+        return None
 
 
 def format_clinvar_version_label(metadata: Optional[dict[str, Any]]) -> str:
@@ -97,10 +162,13 @@ def refresh_clinvar_metadata(
     resources_dir: Optional[Path] = None,
     url: str = CLINVAR_VCF_GZ_URL,
     compute_checksum: bool = True,
+    cache_dir: Optional[Path] = None,
 ) -> dict[str, Any]:
     """
     Read ClinVar release metadata from the local VCF and write a sidecar JSON file.
 
+    The VCF itself is left untouched. The sidecar is written to the user cache
+    so report generation still works when the resources directory is read-only.
     The canonical release identifier is the VCF `##fileDate` header.
     """
     resources_dir = resources_dir or get_resources_dir()
@@ -135,10 +203,7 @@ def refresh_clinvar_metadata(
     if compute_checksum:
         metadata["sha256"] = _file_sha256(gz_path)
 
-    _meta_path(resources_dir).write_text(
-        json.dumps(metadata, indent=2),
-        encoding="utf-8",
-    )
+    _write_clinvar_metadata(metadata, cache_dir=cache_dir)
     logger.info(
         "ClinVar metadata recorded: %s",
         format_clinvar_version_label(metadata),
@@ -151,33 +216,38 @@ def get_clinvar_metadata(
     resources_dir: Optional[Path] = None,
     url: str = CLINVAR_VCF_GZ_URL,
     compute_checksum: bool = False,
+    cache_dir: Optional[Path] = None,
 ) -> dict[str, Any]:
     """
     Return ClinVar metadata for the installed resource file.
 
-    Uses the sidecar JSON when it matches the current VCF mtime; otherwise
-    refreshes from the VCF header.
+    Uses the user-cache sidecar when it matches the current VCF. A sidecar left
+    beside the VCF by an older release is still accepted, and is copied into the
+    cache when that directory is writable. Otherwise the metadata is refreshed
+    from the VCF header.
     """
     resources_dir = resources_dir or get_resources_dir()
     gz_path = resources_dir / CLINVAR_VCF_GZ_NAME
-    meta_path = _meta_path(resources_dir)
 
     if not _file_ok(gz_path):
         return {}
 
     current_mtime = gz_path.stat().st_mtime
-    if meta_path.exists():
-        try:
-            cached = json.loads(meta_path.read_text(encoding="utf-8"))
-            if cached.get("file_mtime_unix") == current_mtime:
-                return cached
-        except (OSError, json.JSONDecodeError, TypeError):
-            pass
+    cache_path = _cache_meta_path(cache_dir)
+    cached = _read_metadata_file(cache_path) if cache_path is not None else None
+    if cached is not None and _cached_metadata_matches(cached, gz_path, current_mtime):
+        return cached
+
+    legacy = _read_metadata_file(_legacy_meta_path(resources_dir))
+    if legacy is not None and _cached_metadata_matches(legacy, gz_path, current_mtime):
+        _write_clinvar_metadata(legacy, cache_dir=cache_dir)
+        return legacy
 
     return refresh_clinvar_metadata(
         resources_dir=resources_dir,
         url=url,
         compute_checksum=compute_checksum,
+        cache_dir=cache_dir,
     )
 
 
@@ -512,7 +582,8 @@ def ensure_clinvar_files(
     url: str = CLINVAR_VCF_GZ_URL,
 ) -> None:
     """
-    Ensure required ClinVar files exist in `robin.resources`:
+    Ensure required ClinVar files exist outside the package
+    (``$ROBIN_RESOURCES_DIR/clinvar``):
     - `clinvar.vcf.gz`
     - `clinvar.vcf.gz.tbi`
 

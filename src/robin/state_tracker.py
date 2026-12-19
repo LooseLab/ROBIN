@@ -70,6 +70,8 @@ DEFAULT_STAGES: Dict[str, Stage] = {
     "marlin": Stage("marlin", 14),
     "lamprey": Stage("lamprey", 15),
     "tucan": Stage("tucan", 16),
+    "sturgeon_v2": Stage("sturgeon_v2", 18),
+    "mnpflex": Stage("mnpflex", 19),
 }
 
 

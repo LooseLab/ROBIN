@@ -106,6 +106,17 @@ def _render_paged_df_table(
         start = (page - 1) * rpp
         end = start + rpp
         positions = page_state["filtered_positions"]
+        sort_by = str(pag.get("sortBy") or "")
+        if sort_by in source_df.columns:
+            sortable = source_df.iloc[positions].copy()
+            sortable["__source_position"] = positions
+            sortable = sortable.sort_values(
+                by=sort_by,
+                ascending=not bool(pag.get("descending", False)),
+                na_position="last",
+                kind="mergesort",
+            )
+            positions = sortable["__source_position"].tolist()
         slice_pos = positions[start:end]
         page_rows = (
             source_df.iloc[slice_pos].reset_index(drop=True).to_dict("records")
@@ -154,7 +165,8 @@ def _render_paged_df_table(
         search_input.on("update:model-value", lambda e: _apply_search(getattr(e, "value", "")))
 
     for col in table.columns:
-        col["sortable"] = False
+        if col.get("field") in {"action", "details"}:
+            col["sortable"] = False
 
     _fill_from_pagination(init_pagination)
     try:
@@ -845,6 +857,7 @@ def _mount_fusion_pairs_table(rows: List[Dict[str, Any]]) -> None:
     """Render a paged fusion-pairs table from already-built rows."""
     from robin.gui.theme import (
         clamp_qtable_server_pagination,
+        sort_row_positions,
         styled_server_paged_table,
         wire_qtable_server_pagination_handlers,
     )
@@ -860,12 +873,12 @@ def _mount_fusion_pairs_table(rows: List[Dict[str, Any]]) -> None:
             "classification-insight-meta w-full mb-2"
         )
         columns = [
-            {"name": "fusion_pair", "label": "Fusion Pair", "field": "fusion_pair", "sortable": False},
-            {"name": "chr1", "label": "Chr 1", "field": "chr1", "sortable": False},
-            {"name": "pos1", "label": "Breakpoint 1", "field": "pos1", "sortable": False},
-            {"name": "chr2", "label": "Chr 2", "field": "chr2", "sortable": False},
-            {"name": "pos2", "label": "Breakpoint 2", "field": "pos2", "sortable": False},
-            {"name": "reads", "label": "Supporting Reads", "field": "reads", "sortable": False},
+            {"name": "fusion_pair", "label": "Fusion Pair", "field": "fusion_pair", "sortable": True},
+            {"name": "chr1", "label": "Chr 1", "field": "chr1", "sortable": True},
+            {"name": "pos1", "label": "Breakpoint 1", "field": "pos1", "sortable": True},
+            {"name": "chr2", "label": "Chr 2", "field": "chr2", "sortable": True},
+            {"name": "pos2", "label": "Breakpoint 2", "field": "pos2", "sortable": True},
+            {"name": "reads", "label": "Supporting Reads", "field": "reads", "sortable": True},
             {"name": "action", "label": "View in IGV", "field": "action", "sortable": False},
         ]
         fusion_preview_mode = len(rows) > 50_000
@@ -902,7 +915,15 @@ def _mount_fusion_pairs_table(rows: List[Dict[str, Any]]) -> None:
             rpp = int(pag["rowsPerPage"])
             page = int(pag["page"])
             start = (page - 1) * rpp
-            fusion_table.rows = fusion_rows_source[start : start + rpp]
+            positions = sort_row_positions(
+                fusion_rows_source,
+                list(range(len(fusion_rows_source))),
+                pag.get("sortBy"),
+                pag.get("descending", False),
+            )
+            fusion_table.rows = [
+                fusion_rows_source[i] for i in positions[start : start + rpp]
+            ]
             fusion_table.pagination = pag
             fusion_table.update()
 

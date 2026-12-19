@@ -32,23 +32,27 @@ WORKFLOW_STEP_TO_SECTION = {
     "itd": "itd",
     "cnv": "cnv",
     "sturgeon": "sturgeon",
+    "sturgeon_v2": "sturgeon_v2",
     "nanodx": "nanodx",
     "random_forest": "random_forest",
     "pannanodx": "pannanodx",
     "marlin": "marlin",
     "lamprey": "lamprey",
     "tucan": "tucan",
+    "mnpflex": "mnpflex",
 }
 
 # Map workflow steps to their display names in classification section
 CLASSIFICATION_STEPS = {
     "sturgeon": "Sturgeon",
+    "sturgeon_v2": "Sturgeon v2",
     "nanodx": "CrossNN",
     "random_forest": "Random Forest",
     "pannanodx": "PanCrossNN",
     "marlin": "MARLIN",
     "lamprey": "Lamprey (research)",
     "tucan": "Tucan",
+    "mnpflex": "MNP-Flex",
 }
 
 

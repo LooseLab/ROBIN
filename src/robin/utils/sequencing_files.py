@@ -30,7 +30,11 @@ def panel_bed_filename(panel: str) -> str:
 
 
 def resolve_panel_bed_path(panel: str) -> Optional[Path]:
-    """Return the packaged panel BED path installed with ROBIN, if present."""
+    """Return the panel BED for ``panel``.
+
+    Custom panels added with ``robin add-panel`` are checked first
+    (``$ROBIN_RESOURCES_DIR/panels``), then the panels shipped in the package.
+    """
     return _resolve_packaged_panel_bed(panel, panel_bed_filename(panel))
 
 
@@ -47,8 +51,8 @@ def resolve_panel_stranded_bed_path(
     """Resolve the stranded panel BED used for MinKNOW / adaptive sampling.
 
     Prefers ``{panel}_panel_source.bed`` next to the workflow reference FASTA
-    (the layout produced by ``robin utils sequencing-files``), then the packaged
-    copy shipped with ROBIN.
+    (the layout produced by ``robin utils sequencing-files``), then a custom
+    panel under ``$ROBIN_RESOURCES_DIR/panels``, then the copy shipped with ROBIN.
     """
     name = panel_stranded_bed_filename(panel)
     if reference_path not in (None, ""):
@@ -60,6 +64,12 @@ def resolve_panel_stranded_bed_path(
 
 def _resolve_packaged_panel_bed(panel: str, name: str) -> Optional[Path]:
     import importlib.resources as importlib_resources
+
+    from robin.utils.external_resources import resolve_panel_file
+
+    found = resolve_panel_file(name)
+    if found is not None:
+        return found
 
     res = importlib_resources.files("robin.resources").joinpath(name)
     try:
@@ -87,52 +97,38 @@ def _resolve_packaged_panel_bed(panel: str, name: str) -> Optional[Path]:
 
 
 def panel_source_filename(panel: str) -> str:
-    """Unprocessed panel BED packaged as ``{panel}_panel_source.bed`` (ship or ``robin add-panel``)."""
+    """Unprocessed panel BED stored as ``{panel}_panel_source.bed``."""
     return f"{panel}_panel_source.bed"
 
 
 def panel_source_available(panel: str) -> bool:
-    """True if ``{panel}_panel_source.bed`` exists in ``robin.resources``."""
-    import importlib.resources as importlib_resources
-
-    res = importlib_resources.files("robin.resources").joinpath(panel_source_filename(panel))
-    try:
-        return res.is_file()
-    except Exception:
-        return False
+    """True if ``{panel}_panel_source.bed`` is installed (custom folder or package)."""
+    return _resolve_packaged_panel_bed(panel, panel_source_filename(panel)) is not None
 
 
 def copy_panel_source_bed_if_present(panel: str, dest_dir: Path) -> Optional[Path]:
     """Copy stored original BED if present; returns destination path or None."""
-    import importlib.resources as importlib_resources
-    from importlib.resources import as_file
-
     name = panel_source_filename(panel)
-    res = importlib_resources.files("robin.resources").joinpath(name)
-    if not res.is_file():
+    src = _resolve_packaged_panel_bed(panel, name)
+    if src is None:
         return None
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / name
-    with as_file(res) as src_path:
-        shutil.copy2(src_path, dest)
+    shutil.copy2(src, dest)
     return dest
 
 
 def copy_panel_bed_to(panel: str, dest_dir: Path) -> Path:
-    """Copy the packaged panel BED into dest_dir; returns the destination path."""
-    import importlib.resources as importlib_resources
-    from importlib.resources import as_file
-
+    """Copy the panel BED into dest_dir; returns the destination path."""
     name = panel_bed_filename(panel)
-    res = importlib_resources.files("robin.resources").joinpath(name)
-    if not res.is_file():
+    src = _resolve_packaged_panel_bed(panel, name)
+    if src is None:
         raise FileNotFoundError(
             f"No packaged panel BED for '{panel}' (expected '{name}' in robin.resources)."
         )
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / name
-    with as_file(res) as bed_path:
-        shutil.copy2(bed_path, dest)
+    shutil.copy2(src, dest)
     return dest
 
 

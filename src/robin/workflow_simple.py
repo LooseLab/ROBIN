@@ -62,12 +62,14 @@ BATCH_CONFIG: Dict[str, Dict[str, Any]] = {
     "fusion": {"max_batch_size": 20, "timeout_seconds": 2, "timeout_seconds_busy": 30},
     "itd": {"max_batch_size": 20, "timeout_seconds": 2, "timeout_seconds_busy": 30},
     "sturgeon": {"max_batch_size": 20, "timeout_seconds": 2, "timeout_seconds_busy": 30},
+    "sturgeon_v2": {"max_batch_size": 20, "timeout_seconds": 2, "timeout_seconds_busy": 30},
     "nanodx": {"max_batch_size": 20, "timeout_seconds": 2, "timeout_seconds_busy": 30},
     "pannanodx": {"max_batch_size": 20, "timeout_seconds": 2, "timeout_seconds_busy": 30},
     "random_forest": {"max_batch_size": 20, "timeout_seconds": 2, "timeout_seconds_busy": 30},
     "marlin": {"max_batch_size": 20, "timeout_seconds": 2, "timeout_seconds_busy": 30},
     "lamprey": {"max_batch_size": 20, "timeout_seconds": 2, "timeout_seconds_busy": 30},
     "tucan": {"max_batch_size": 20, "timeout_seconds": 2, "timeout_seconds_busy": 30},
+    "mnpflex": {"max_batch_size": 20, "timeout_seconds": 2, "timeout_seconds_busy": 30},
     "igv_bam": {"max_batch_size": 20, "timeout_seconds": 2, "timeout_seconds_busy": 30},
     "snp_analysis": {"max_batch_size": 20, "timeout_seconds": 2, "timeout_seconds_busy": 30},
 }
@@ -234,12 +236,14 @@ class Job:
             "itd": {"preprocessing"},
             # Jobs that depend on bed_conversion
             "sturgeon": {"bed_conversion"},
+            "sturgeon_v2": {"bed_conversion"},
             "nanodx": {"bed_conversion"},
             "pannanodx": {"bed_conversion"},
             "random_forest": {"bed_conversion"},
             "marlin": {"bed_conversion"},
             "lamprey": {"bed_conversion"},
             "tucan": {"bed_conversion"},
+            "mnpflex": {"bed_conversion"},
         }
 
         # Get the original workflow plan to check what jobs are actually requested
@@ -300,9 +304,14 @@ class Job:
             "fusion": "fusion",
             "itd": "fusion",
             "sturgeon": "classification",
+            "sturgeon_v2": "classification",
             "nanodx": "classification",
             "pannanodx": "classification",
             "random_forest": "slow",
+            "marlin": "classification",
+            "lamprey": "classification",
+            "tucan": "classification",
+            "mnpflex": "classification",
         }
         return queue_mapping.get(job_type, "slow")
 
@@ -594,12 +603,14 @@ class WorkflowManager:
         # Jobs that should be deduplicated by sample ID (e.g., sturgeon analysis)
         self.deduplicate_job_types: Set[str] = {
             "sturgeon",
+            "sturgeon_v2",
             "nanodx",
             "pannanodx",
             "random_forest",
             "marlin",
             "lamprey",
             "tucan",
+            "mnpflex",
         }
         # Track running and pending jobs by sample ID for deduplication
         # Allow max 2 jobs per sample: 1 running + 1 pending
@@ -690,13 +701,15 @@ class WorkflowManager:
                 "target_bam_finalize": "target",
                 # Classification queue
                 "sturgeon": "classification",
+                "sturgeon_v2": "classification",
                 "nanodx": "classification",
                 "pannanodx": "classification",
+                "marlin": "classification",
+                "lamprey": "classification",
+                "tucan": "classification",
+                "mnpflex": "classification",
                 # Slow queue
                 "random_forest": "slow",
-                "marlin": "slow",
-                "lamprey": "slow",
-                "tucan": "slow",
                 "sleep": "slow",
                 "echo": "slow",
             }
@@ -719,13 +732,15 @@ class WorkflowManager:
                 "target_bam_finalize": "analysis",
                 # Classification queue
                 "sturgeon": "classification",
+                "sturgeon_v2": "classification",
                 "nanodx": "classification",
                 "pannanodx": "classification",
+                "marlin": "classification",
+                "lamprey": "classification",
+                "tucan": "classification",
+                "mnpflex": "classification",
                 # Slow queue
                 "random_forest": "slow",
-                "marlin": "slow",
-                "lamprey": "slow",
-                "tucan": "slow",
                 "sleep": "slow",
                 "echo": "slow",
             }
@@ -1987,12 +2002,14 @@ def default_file_classifier(
         "fusion": {"preprocessing"},
         "itd": {"preprocessing"},
         "sturgeon": {"bed_conversion"},
+        "sturgeon_v2": {"bed_conversion"},
         "nanodx": {"bed_conversion"},
         "pannanodx": {"bed_conversion"},
         "random_forest": {"bed_conversion"},
         "marlin": {"bed_conversion"},
         "lamprey": {"bed_conversion"},
         "tucan": {"bed_conversion"},
+        "mnpflex": {"bed_conversion"},
     }
 
     # Create preprocessing job if it's the first step
