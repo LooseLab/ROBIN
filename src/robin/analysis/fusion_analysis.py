@@ -28,6 +28,7 @@ import numpy as np
 import pandas as pd
 import pysam
 from robin.logging_config import get_job_logger
+from robin.analysis.read_id_store import ReadIDStore
 
 # Import core fusion detection logic from fusion_work.py
 from robin.analysis.fusion_work import (
@@ -89,11 +90,16 @@ def _get_fusion_batch_size(default: int = 10) -> int:
 def _load_supplementary_read_ids(
     metadata: Dict[str, Any],
     log,
-) -> List[str]:
+    store: Optional[ReadIDStore] = None,
+) -> List[str] | ReadIDStore:
     """Load and validate the complete per-BAM supplementary-read ID set."""
     supplementary_read_ids = metadata.get("supplementary_read_ids", [])
     if supplementary_read_ids:
-        return supplementary_read_ids
+        if store is None:
+            return supplementary_read_ids
+        for read_id in supplementary_read_ids:
+            store.add(read_id)
+        return store
 
     supp_ids_path = metadata.get("supplementary_read_ids_path")
     if not supp_ids_path or not os.path.exists(supp_ids_path):
@@ -102,19 +108,29 @@ def _load_supplementary_read_ids(
 
     try:
         with open(supp_ids_path, "r") as f:
-            supplementary_read_ids = [line.strip() for line in f if line.strip()]
+            if store is None:
+                supplementary_read_ids = [line.strip() for line in f if line.strip()]
+                count = len(supplementary_read_ids)
+            else:
+                count = 0
+                for line in f:
+                    read_id = line.strip()
+                    if read_id:
+                        store.add(read_id)
+                        count += 1
+                supplementary_read_ids = store
     except Exception as e:
         log.warning(f"Could not read supplementary_read_ids from {supp_ids_path}: {e}")
         metadata["supplementary_read_ids_complete"] = False
         return []
 
     expected_count = metadata.get("supplementary_read_ids_count")
-    if expected_count is not None and len(supplementary_read_ids) != int(expected_count):
+    if expected_count is not None and count != int(expected_count):
         log.warning(
             "Supplementary-read ID count mismatch for %s: expected %s, found %s",
             supp_ids_path,
             expected_count,
-            len(supplementary_read_ids),
+            count,
         )
         metadata["supplementary_read_ids_complete"] = False
     return supplementary_read_ids
@@ -466,9 +482,6 @@ def process_multiple_files(bam_paths, metadata_list, work_dir, logger, target_pa
             try:
                 # Get supplementary read information
                 has_supplementary = metadata.get("has_supplementary_reads", False)
-                supplementary_read_ids = _load_supplementary_read_ids(
-                    metadata, logger
-                )
                 
                 # Create fusion metadata
                 fusion_metadata = FusionMetadata(
@@ -479,7 +492,8 @@ def process_multiple_files(bam_paths, metadata_list, work_dir, logger, target_pa
                 )
                 
                 # Create temporary directory for processing
-                with tempfile.TemporaryDirectory() as temp_dir:
+                with tempfile.TemporaryDirectory() as temp_dir, ReadIDStore() as read_ids:
+                    supplementary_read_ids = _load_supplementary_read_ids(metadata, logger, read_ids)
                     # Process with staging
                     # Note: should_accumulate is ignored here since we force accumulation at batch end
                     analysis_results, _ = process_bam_with_staging(
@@ -492,6 +506,7 @@ def process_multiple_files(bam_paths, metadata_list, work_dir, logger, target_pa
                         supplementary_read_ids=supplementary_read_ids,
                         work_dir=work_dir,
                         batch_size=staging_batch_size,
+                        return_candidates=False,
                     )
                     
                     if analysis_results.get("error_message"):
@@ -706,17 +721,12 @@ def fusion_handler(job, work_dir=None, target_panel=None):
                 logger.warning(f"Panel mismatch: job metadata has '{job_panel}' but handler received '{target_panel}'. Using '{job_panel}' from metadata.")
                 target_panel = job_panel
             logger.info(f"Using target panel: {target_panel}")
-            logger.info(f"DEBUG: Job metadata: {job.context.metadata}")
 
             # Access supplementary read information
             has_supplementary = metadata.get("has_supplementary_reads", False)
             if has_supplementary:
                 logger.info(f"Starting fusion analysis for {file_path}")
-                logger.info(f"Metadata: {metadata}")
 
-                supplementary_read_ids = _load_supplementary_read_ids(
-                    metadata, logger
-                )
 
                 # Set default work directory if not provided
                 if work_dir is None:
@@ -740,7 +750,8 @@ def fusion_handler(job, work_dir=None, target_panel=None):
                 
                 # Create temporary directory for processing
                 import tempfile
-                with tempfile.TemporaryDirectory() as temp_dir:
+                with tempfile.TemporaryDirectory() as temp_dir, ReadIDStore() as read_ids:
+                    supplementary_read_ids = _load_supplementary_read_ids(metadata, logger, read_ids)
                     # Process with staging
                     analysis_results, should_accumulate = process_bam_with_staging(
                         file_path,
@@ -752,6 +763,7 @@ def fusion_handler(job, work_dir=None, target_panel=None):
                         supplementary_read_ids=supplementary_read_ids,
                         work_dir=work_dir,
                         batch_size=staging_batch_size,
+                        return_candidates=False,
                     )
                     
                     # Convert to result format

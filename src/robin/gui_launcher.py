@@ -36,7 +36,6 @@ from robin.analysis.mnpflex_eligibility import (
 from typing import Optional, Dict, Any, List, Set
 from pathlib import Path
 from dataclasses import dataclass, field, asdict
-from enum import Enum
 import os
 import secrets
 import sys
@@ -405,17 +404,7 @@ def set_default_admin_password_interactive(
     return True
 
 
-class UpdateType(Enum):
-    """Types of updates that can be sent to the GUI."""
-
-    WORKFLOW_STATUS = "workflow_status"
-    JOB_UPDATE = "job_update"
-    QUEUE_UPDATE = "queue_update"
-    LOG_MESSAGE = "log_message"
-    PROGRESS_UPDATE = "progress_update"
-    ERROR_UPDATE = "error_update"
-    SAMPLES_UPDATE = "samples_update"
-    WARNING_NOTIFICATION = "warning_notification"
+from robin.gui_update_bridge import UpdateType
 
 
 @dataclass
@@ -6382,7 +6371,7 @@ class GUILauncher:
                                     try:
                                         files_table.props(
                                             "multi-sort rows-per-page-options="
-                                            '"[10,20,50,0]"'
+                                            "[10,20,50,0]"
                                         )
                                         files_search.bind_value(files_table, "filter")
                                     except Exception:
@@ -7280,7 +7269,7 @@ class GUILauncher:
                             )
                             try:
                                 self.active_jobs_table.props(
-                                    'multi-sort rows-per-page-options="[10,20,50,0]"'
+                                    'multi-sort rows-per-page-options=[10,20,50,0]'
                                 )
                                 self.active_jobs_search.bind_value(
                                     self.active_jobs_table, "filter"
@@ -10389,6 +10378,13 @@ def send_gui_update(update_type: UpdateType, data: Dict[str, Any], priority: int
         _send(update_type, data, priority)
     except Exception:
         logging.info("[GUI] No GUI launcher available for update (update dropped)")
+
+
+# Configure the lightweight bridge for direct/legacy GUI launches too. This
+# does not import NiceGUI; the bridge itself is intentionally dependency-free.
+from robin.gui_update_bridge import configure_gui_update_sender
+
+configure_gui_update_sender(send_gui_update)
 
 
 # Global reference retained for backward compatibility (now managed in gui.app)

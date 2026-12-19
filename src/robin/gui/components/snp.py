@@ -447,9 +447,21 @@ def _mount_paged_variant_table(
         rows_per_page_default=100,
         rows_per_page_max=VARIANT_TABLE_PAGE_MAX,
     )
+    initial_rows, _initial_total = store.page(
+        page_state["filters"],
+        offset=0,
+        limit=int(init_pagination["rowsPerPage"]),
+    )
     _, table = styled_server_paged_table(
         columns=display_columns,
-        rows=[],
+        rows=[
+            _compact_variant_row(
+                row,
+                visible_fields,
+                wide_fields=VARIANT_WIDE_FIELDS,
+            )
+            for row in initial_rows
+        ],
         pagination=init_pagination,
         row_key="__row_idx",
         class_size="table-xs",

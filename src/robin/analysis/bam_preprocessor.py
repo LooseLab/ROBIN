@@ -4,14 +4,20 @@ Requires Python 3.12+ (slots=True, str.removeprefix, PEP 709 comprehensions).
 """
 from __future__ import annotations
 
+from robin.gui_update_bridge import send_gui_update, UpdateType
+
 import os
 import sys
 import time
 import re
 import math
 import hashlib
-from bisect import bisect_left
+from uuid import uuid4
+from bisect import bisect_left, bisect_right
+from collections import OrderedDict
 from dataclasses import dataclass, field
+from functools import lru_cache
+from threading import Lock
 from typing import Dict, Any, Iterable, Optional, List, Tuple
 from pathlib import Path
 
@@ -21,7 +27,7 @@ if sys.version_info < (3, 12):
 import pysam
 from dateutil import parser
 from robin.analysis.bam_sanitize import iter_alignments
-from robin.analysis.master_csv_manager import MasterCSVManager
+from robin.analysis.read_id_store import ReadIDStore
 from robin.logging_config import get_job_logger
 
 
@@ -31,6 +37,13 @@ from robin.logging_config import get_job_logger
 
 # Compile regex pattern once for barcode detection (module-level constant)
 _BARCODE_PATTERN = re.compile(r"_barcode(\d{1,2})$")
+
+
+@lru_cache(maxsize=64)
+def _barcode_number(rg_tag: str) -> Optional[int]:
+    match = _BARCODE_PATTERN.search(rg_tag)
+    return int(match.group(1)) if match else None
+
 
 # Pre-compile common string operations
 _PASS_STR = "pass"
@@ -70,7 +83,17 @@ _LENGTH_HIST_MAX = 500_000.0
 _LENGTH_HIST_BINS = 40
 _LENGTH_HIST_LOG_MIN = math.log(_LENGTH_HIST_MIN)
 _LENGTH_HIST_LOG_SPAN = math.log(_LENGTH_HIST_MAX) - _LENGTH_HIST_LOG_MIN
-_TARGET_INTERVAL_CACHE: Dict[str, Tuple[float, "TargetIntervalIndex"]] = {}
+_TARGET_INTERVAL_CACHE_SIZE = 8
+_TARGET_INTERVAL_CACHE: OrderedDict[str, Tuple[float, "TargetIntervalIndex"]] = (
+    OrderedDict()
+)
+_TARGET_INTERVAL_CACHE_LOCK = Lock()
+
+# SAM flag bits used by the read-processing loop.
+_UNMAPPED = 0x4
+_SECONDARY = 0x100
+_SUPPLEMENTARY = 0x800
+_SUPPLEMENTARY_SPILL_LIMIT = 50_000
 
 # ============================================================================
 # DATA STRUCTURES
@@ -94,16 +117,30 @@ class BamMetadata:
             self.processing_steps = []
 
 
+class _SupplementaryReadIDs(ReadIDStore):
+    """Keep small sets in RAM and spill large exact ID sets to a temporary DB."""
+
+    def __init__(self) -> None:
+        super().__init__(_SUPPLEMENTARY_SPILL_LIMIT)
+
+
 def _persist_supplementary_read_ids(
     metadata: BamMetadata,
     bam_path: str,
     work_dir: str,
+    *,
+    read_ids: _SupplementaryReadIDs | None = None,
 ) -> None:
     """Persist a complete supplementary-read ID set under a BAM-specific path."""
-    supp_ids = metadata.extracted_data.get("supplementary_read_ids", [])
+    supp_ids = (
+        read_ids
+        if read_ids is not None
+        else metadata.extracted_data.get("supplementary_read_ids", [])
+    )
+    count = len(supp_ids)
     metadata.extracted_data["supplementary_read_ids_complete"] = True
-    metadata.extracted_data["supplementary_read_ids_count"] = len(supp_ids)
-    if not supp_ids:
+    metadata.extracted_data["supplementary_read_ids_count"] = count
+    if not count:
         metadata.extracted_data.pop("supplementary_read_ids", None)
         metadata.extracted_data.pop("supplementary_read_ids_path", None)
         return
@@ -116,11 +153,22 @@ def _persist_supplementary_read_ids(
         supp_dir,
         f"{os.path.basename(bam_path)}.{path_hash}.txt",
     )
-    tmp_path = f"{supp_path}.tmp"
-    with open(tmp_path, "w") as f:
-        for read_id in sorted(supp_ids):
-            f.write(f"{read_id}\n")
-    os.replace(tmp_path, supp_path)
+    tmp_path = os.path.join(supp_dir, f".supplementary-{uuid4().hex}.tmp")
+    try:
+        with open(tmp_path, "x") as f:
+            ordered_ids = (
+                read_ids.sorted_ids() if read_ids is not None else sorted(supp_ids)
+            )
+            for read_id in ordered_ids:
+                f.write(f"{read_id}\n")
+        os.replace(tmp_path, supp_path)
+    finally:
+        # Remove a partial sidecar after a failed write. A successful replace
+        # has already removed the temporary path.
+        try:
+            os.unlink(tmp_path)
+        except FileNotFoundError:
+            pass
     metadata.extracted_data["supplementary_read_ids_path"] = supp_path
     metadata.extracted_data.pop("supplementary_read_ids", None)
 
@@ -146,14 +194,18 @@ def normalize_contig_name(name: str | None) -> str:
     return f"chr{rest}"
 
 
+_cached_contig_name = lru_cache(maxsize=128)(normalize_contig_name)
+
+
 def _merge_intervals(intervals: List[Tuple[int, int]]) -> List[Tuple[int, int]]:
     if not intervals:
         return []
     ordered = sorted((int(start), int(end)) for start, end in intervals if end > start)
     if not ordered:
         return []
-    merged = [ordered[0]]
-    for start, end in ordered[1:]:
+    ordered_iter = iter(ordered)
+    merged = [next(ordered_iter)]
+    for start, end in ordered_iter:
         last_start, last_end = merged[-1]
         if start <= last_end:
             merged[-1] = (last_start, max(last_end, end))
@@ -172,7 +224,7 @@ class TargetIntervalIndex:
     def overlaps(self, chrom: str | None, start: int, end: int) -> bool:
         if end <= start:
             return False
-        key = normalize_contig_name(chrom)
+        key = _cached_contig_name(chrom)
         starts = self.starts_by_chrom.get(key)
         if not starts:
             return False
@@ -204,7 +256,7 @@ def load_target_interval_index(bed_path: str | Path) -> Optional[TargetIntervalI
                     continue
                 if end <= start:
                     continue
-                key = normalize_contig_name(parts[0])
+                key = _cached_contig_name(parts[0])
                 if not key:
                     continue
                 intervals.setdefault(key, []).append((start, end))
@@ -216,8 +268,9 @@ def load_target_interval_index(bed_path: str | Path) -> Optional[TargetIntervalI
 
     starts_by_chrom: Dict[str, List[int]] = {}
     ends_by_chrom: Dict[str, List[int]] = {}
-    for chrom, raw in intervals.items():
-        merged = _merge_intervals(raw)
+    for chrom in list(intervals):
+        # Release each chromosome's raw intervals as its compact index is built.
+        merged = _merge_intervals(intervals.pop(chrom))
         starts_by_chrom[chrom] = [start for start, _end in merged]
         ends_by_chrom[chrom] = [end for _start, end in merged]
     return TargetIntervalIndex(starts_by_chrom, ends_by_chrom)
@@ -230,12 +283,18 @@ def get_target_interval_index(bed_path: str | Path) -> Optional[TargetIntervalIn
         mtime = os.path.getmtime(path)
     except OSError:
         return None
-    cached = _TARGET_INTERVAL_CACHE.get(path)
-    if cached and cached[0] == mtime:
-        return cached[1]
+    with _TARGET_INTERVAL_CACHE_LOCK:
+        cached = _TARGET_INTERVAL_CACHE.get(path)
+        if cached and cached[0] == mtime:
+            _TARGET_INTERVAL_CACHE.move_to_end(path)
+            return cached[1]
     index = load_target_interval_index(path)
     if index is not None:
-        _TARGET_INTERVAL_CACHE[path] = (mtime, index)
+        with _TARGET_INTERVAL_CACHE_LOCK:
+            _TARGET_INTERVAL_CACHE[path] = (mtime, index)
+            _TARGET_INTERVAL_CACHE.move_to_end(path)
+            if len(_TARGET_INTERVAL_CACHE) > _TARGET_INTERVAL_CACHE_SIZE:
+                _TARGET_INTERVAL_CACHE.popitem(last=False)
     return index
 
 
@@ -271,6 +330,29 @@ def length_hist_bin(length: int) -> int:
         return _LENGTH_HIST_BINS - 1
     frac = (math.log(float(length)) - _LENGTH_HIST_LOG_MIN) / _LENGTH_HIST_LOG_SPAN
     return min(_LENGTH_HIST_BINS - 1, max(0, int(frac * _LENGTH_HIST_BINS)))
+
+
+def _integer_length_histogram_thresholds() -> Tuple[int, ...]:
+    """Find the first integer in each bin using the existing binning formula."""
+    thresholds = []
+    for bin_index in range(1, _LENGTH_HIST_BINS):
+        lo, hi = 0, int(_LENGTH_HIST_MAX)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if length_hist_bin(mid) < bin_index:
+                lo = mid + 1
+            else:
+                hi = mid
+        thresholds.append(lo)
+    return tuple(thresholds)
+
+
+_LENGTH_HIST_THRESHOLDS = _integer_length_histogram_thresholds()
+
+
+def _read_length_hist_bin(length: int) -> int:
+    """Bin an integer BAM read length without a logarithm per read."""
+    return bisect_right(_LENGTH_HIST_THRESHOLDS, length)
 
 
 def length_hist_bin_edges() -> List[float]:
@@ -581,11 +663,10 @@ def _extract_sample_id_from_bam(
                     if not read.has_tag(_RG_TAG):
                         continue
                     rg_value = read.get_tag(_RG_TAG)
-                    barcode_match = _BARCODE_PATTERN.search(rg_value)
-                    if not barcode_match:
+                    barcode_num = _barcode_number(rg_value)
+                    if barcode_num is None:
                         continue
 
-                    barcode_num = int(barcode_match.group(1))
                     if 1 <= barcode_num <= 96:
                         barcode_str = f"_barcode{barcode_num:02d}"
                         if not sample_id.endswith(barcode_str):
@@ -612,6 +693,7 @@ def process_bam_reads(
     *,
     detect_barcodes: bool = True,
     target_bed: str | Path | None = None,
+    _supplementary_ids: _SupplementaryReadIDs | None = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Processes the reads in the BAM file and aggregates information.
@@ -679,28 +761,21 @@ def process_bam_reads(
             primary_read_count = 0
             mapped_reads = 0
             unmapped_reads = 0
-            yield_tracking = 0
-            pass_mapped_reads_num = 0
-            fail_mapped_reads_num = 0
-            pass_unmapped_reads_num = 0
-            fail_unmapped_reads_num = 0
             mapped_bases = 0
             unmapped_bases = 0
-            pass_mapped_bases = 0
-            fail_mapped_bases = 0
-            pass_unmapped_bases = 0
-            fail_unmapped_bases = 0
             supplementary_reads = 0
 
-            # OPTIMIZATION: Use limited-size sets to prevent memory explosion
-            # Only track unique reads up to a reasonable limit
-            reads_with_supplementary = set()
+            # Preserve the complete set of unique read IDs for fusion analysis.
+            reads_with_supplementary = (
+                _supplementary_ids if _supplementary_ids is not None else set()
+            )
             barcode_found = False
             last_start = None
 
             # Step 3.5: Initialize MGMT read detection
             has_mgmt_reads = False
             mgmt_read_count = 0
+            mgmt_reference_id = sam_file.get_tid(_MGMT_CHR)
 
             target_index = (
                 get_target_interval_index(target_bed) if target_bed else None
@@ -718,58 +793,32 @@ def process_bam_reads(
                 # Extract RG tag and check for barcode - early termination optimization
                 if detect_barcodes and not barcode_found and read.has_tag(_RG_TAG):
                     rg_tag = read.get_tag(_RG_TAG)
-                    # Use compiled regex pattern for barcode detection
-                    barcode_match = _BARCODE_PATTERN.search(rg_tag)
-                    if barcode_match and sample_id:
-                        barcode_num = int(barcode_match.group(1))
-                        if 1 <= barcode_num <= 96:
-                            barcode_str = f"_barcode{barcode_num:02d}"
-                            if not sample_id.endswith(barcode_str):
-                                sample_id = f"{sample_id}{barcode_str}"
-                                barcode_found = True
+                    barcode_num = _barcode_number(rg_tag)
+                    if barcode_num is not None and 1 <= barcode_num <= 96:
+                        barcode_str = f"_barcode{barcode_num:02d}"
+                        if not sample_id.endswith(barcode_str):
+                            sample_id = f"{sample_id}{barcode_str}"
+                            barcode_found = True
 
-                # Cache read properties to avoid repeated attribute access
-                # Use direct attribute access for better performance
-                read_length = read.query_length or 0
-                is_secondary = read.is_secondary
-                is_unmapped = read.is_unmapped
-                is_supplementary = read.is_supplementary
-                query_name = read.query_name
+                flag = read.flag
+                is_secondary = flag & _SECONDARY
+                is_supplementary = flag & _SUPPLEMENTARY
 
-                # Track supplementary reads
-                # A read has supplementary alignments if:
-                # 1. This alignment itself is supplementary (is_supplementary=True), OR
-                # 2. ANY alignment (primary or secondary) has an SA tag (indicating supplementary alignments exist)
-                # 
-                # We check ALL reads (not just primaries) to ensure we catch every read with supplementary mappings,
-                # even if the SA tag is only present on certain alignment records
-                has_supplementary_alignments = False
+                # Include supplementary records and SA tags on every alignment type.
                 if is_supplementary:
                     supplementary_reads += 1
-                    has_supplementary_alignments = True
-                
-                # Also check SA tag on ALL reads (primary, secondary, supplementary) to catch any we might miss
-                # Some BAM files may have SA tag on different records than expected
-                if read.has_tag("SA"):
-                    has_supplementary_alignments = True
-                
-                if has_supplementary_alignments:
-                    reads_with_supplementary.add(query_name)
+                if is_supplementary or read.has_tag("SA"):
+                    reads_with_supplementary.add(read.query_name)
 
                 if not is_secondary:  # Primary, supplementary and unmapped records
+                    read_length = read.query_length or 0
                     if not is_supplementary:
                         # One record per read (its primary alignment or its
                         # unmapped record), the unit MinKNOW uses for reads per file.
                         primary_read_count += 1
-                    if not is_unmapped:
+                    if not flag & _UNMAPPED:
                         mapped_reads += 1
                         mapped_bases += read_length
-                        if state == _PASS_STR:
-                            pass_mapped_bases += read_length
-                            pass_mapped_reads_num += 1
-                        else:
-                            fail_mapped_bases += read_length
-                            fail_mapped_reads_num += 1
 
                         if (
                             classify_target is not None
@@ -787,14 +836,20 @@ def process_bam_reads(
                             ):
                                 on_target_reads += 1
                                 on_target_bases += read_length
-                                on_target_length_hist[length_hist_bin(read_length)] += 1
+                                bin_index = _read_length_hist_bin(read_length)
+                                on_target_length_hist[bin_index] += 1
                             else:
                                 off_target_reads += 1
                                 off_target_bases += read_length
-                                off_target_length_hist[length_hist_bin(read_length)] += 1
+                                bin_index = _read_length_hist_bin(read_length)
+                                off_target_length_hist[bin_index] += 1
 
                         # Check for MGMT reads (chr10:129466536-129467536)
-                        if not has_mgmt_reads and read.reference_name == _MGMT_CHR:
+                        if (
+                            not has_mgmt_reads
+                            and mgmt_reference_id >= 0
+                            and read.reference_id == mgmt_reference_id
+                        ):
                             read_start = read.reference_start
                             read_end = read.reference_end
                             # Check if read overlaps with MGMT region (129466536-129467536)
@@ -804,15 +859,6 @@ def process_bam_reads(
                     else:
                         unmapped_reads += 1
                         unmapped_bases += read_length
-                        if state == _PASS_STR:
-                            pass_unmapped_bases += read_length
-                            pass_unmapped_reads_num += 1
-                        else:
-                            fail_unmapped_bases += read_length
-                            fail_unmapped_reads_num += 1
-
-                    if read_length > 0:
-                        yield_tracking += read_length
 
                     # Cache tag value to avoid multiple get_tag() calls
                     try:
@@ -824,38 +870,40 @@ def process_bam_reads(
                             last_start = bam_read["time_of_run"]
 
             # Step 5: Finalize data
-            # Build counters dict once
+            # The pass/fail state is fixed for the whole BAM.
+            is_pass = state == _PASS_STR
+            unique_supplementary_count = len(reads_with_supplementary)
             counters = {
                 "primary_read_count": primary_read_count,
                 "mapped_reads": mapped_reads,
                 "unmapped_reads": unmapped_reads,
-                "yield_tracking": yield_tracking,
+                "yield_tracking": mapped_bases + unmapped_bases,
                 "mapped_reads_num": mapped_reads,
                 "unmapped_reads_num": unmapped_reads,
-                "pass_mapped_reads_num": pass_mapped_reads_num,
-                "fail_mapped_reads_num": fail_mapped_reads_num,
-                "pass_unmapped_reads_num": pass_unmapped_reads_num,
-                "fail_unmapped_reads_num": fail_unmapped_reads_num,
+                "pass_mapped_reads_num": mapped_reads if is_pass else 0,
+                "fail_mapped_reads_num": 0 if is_pass else mapped_reads,
+                "pass_unmapped_reads_num": unmapped_reads if is_pass else 0,
+                "fail_unmapped_reads_num": 0 if is_pass else unmapped_reads,
                 "mapped_bases": mapped_bases,
                 "unmapped_bases": unmapped_bases,
-                "pass_mapped_bases": pass_mapped_bases,
-                "fail_mapped_bases": fail_mapped_bases,
-                "pass_unmapped_bases": pass_unmapped_bases,
-                "fail_unmapped_bases": fail_unmapped_bases,
+                "pass_mapped_bases": mapped_bases if is_pass else 0,
+                "fail_mapped_bases": 0 if is_pass else mapped_bases,
+                "pass_unmapped_bases": unmapped_bases if is_pass else 0,
+                "fail_unmapped_bases": 0 if is_pass else unmapped_bases,
                 "supplementary_reads": supplementary_reads,
-                "reads_with_supplementary": len(reads_with_supplementary),
+                "reads_with_supplementary": unique_supplementary_count,
             }
 
             # Update sample_id in bam_read
             bam_read["sample_id"] = sample_id
             bam_read["last_start"] = last_start
 
-            # OPTIMIZATION: Only store boolean flag and count, not the actual read IDs by default.
-            # However, tests expect the list of unique read IDs; keep the behavior identical.
-            bam_read["has_supplementary_reads"] = len(reads_with_supplementary) > 0
+            # Direct callers receive the complete list as before. The workflow
+            # owns its accumulator and streams IDs to the sidecar separately.
+            bam_read["has_supplementary_reads"] = unique_supplementary_count > 0
             bam_read["supplementary_read_ids_complete"] = True
             bam_read["supplementary_read_ids"] = (
-                list(reads_with_supplementary) if reads_with_supplementary else []
+                list(reads_with_supplementary) if _supplementary_ids is None else []
             )
 
             # Add MGMT read information to metadata
@@ -1029,6 +1077,7 @@ def extract_bam_metadata(
     *,
     detect_barcodes: bool = True,
     target_bed: str | Path | None = None,
+    _supplementary_ids: _SupplementaryReadIDs | None = None,
 ) -> BamMetadata:
     """
     Extract comprehensive metadata from a BAM file.
@@ -1067,6 +1116,7 @@ def extract_bam_metadata(
         bam_path,
         detect_barcodes=detect_barcodes,
         target_bed=target_bed,
+        _supplementary_ids=_supplementary_ids,
     )
     if bam_info and bam_info.get("sample_id_unassigned"):
         metadata.extracted_data = _unassigned_sample_result(
@@ -1172,9 +1222,6 @@ def _send_alignment_warning_notification(
         filename: BAM filename for context
     """
     try:
-        from robin.gui.app import send_gui_update
-        from robin.gui_launcher import UpdateType
-        
         send_gui_update(
             UpdateType.WARNING_NOTIFICATION,
             {
@@ -1195,9 +1242,6 @@ def _send_modbase_warning_notification(
 ) -> None:
     """Send a methylation model warning to the GUI when available."""
     try:
-        from robin.gui.app import send_gui_update
-        from robin.gui_launcher import UpdateType
-
         send_gui_update(
             UpdateType.WARNING_NOTIFICATION,
             {
@@ -1222,9 +1266,6 @@ def _send_skip_notification(
     Notify GUI that a BAM was skipped due to existing output artifacts.
     """
     try:
-        from robin.gui.app import send_gui_update
-        from robin.gui_launcher import UpdateType
-
         send_gui_update(
             UpdateType.WARNING_NOTIFICATION,
             {
@@ -1260,6 +1301,7 @@ def bam_preprocessing_handler(job, center: str = None):
 
     This function extracts metadata from BAM files and stores it in the job context.
     """
+    supplementary_ids = _SupplementaryReadIDs()
     try:
         bam_path = job.context.filepath
 
@@ -1275,8 +1317,10 @@ def bam_preprocessing_handler(job, center: str = None):
             bam_path,
             detect_barcodes=detect_barcodes,
             target_bed=target_bed,
+            _supplementary_ids=supplementary_ids,
         )
-        logger.debug(f"Extracted metadata: {metadata.extracted_data}")
+        if logger.logger.isEnabledFor(10):
+            logger.debug(f"Extracted metadata: {metadata.extracted_data}")
 
         sample_id = (metadata.extracted_data.get("sample_id") or "").strip()
         if (
@@ -1360,6 +1404,26 @@ def bam_preprocessing_handler(job, center: str = None):
                 warning_msg, sample_id, os.path.basename(bam_path)
             )
 
+        # Persist IDs before storing the job metadata, including for skipped
+        # large BAMs. Only use the accumulator if the read scan completed.
+        complete_ids = (
+            supplementary_ids
+            if metadata.extracted_data.get("supplementary_read_ids_complete")
+            else None
+        )
+        try:
+            work_dir = job.context.metadata.get("work_dir", os.path.dirname(bam_path))
+            _persist_supplementary_read_ids(
+                metadata, bam_path, work_dir, read_ids=complete_ids
+            )
+        except Exception:
+            # Preserve the original complete-list fallback on sidecar write failure.
+            if complete_ids is not None:
+                metadata.extracted_data["supplementary_read_ids"] = list(complete_ids)
+            metadata.extracted_data.pop("supplementary_read_ids_path", None)
+        finally:
+            supplementary_ids.close()
+
         # Step 3: Store metadata in job context
         job.context.add_metadata("bam_metadata", metadata.extracted_data)
         job.context.add_metadata("file_size", metadata.file_size)
@@ -1400,7 +1464,7 @@ def bam_preprocessing_handler(job, center: str = None):
                 logger.info(
                     f"Large BAM ({total_reads:,} reads) will be processed individually (ROBIN_PROCESS_LARGE_BAMS=1)."
                 )
-                # Fall through: persist supp, update CSV, add success result, trigger downstream
+                # Fall through: update CSV, add success result, trigger downstream
             else:
                 # Mark in context to prevent downstream triggers; record reason and count
                 job.context.add_metadata("skip_downstream", True)
@@ -1423,16 +1487,6 @@ def bam_preprocessing_handler(job, center: str = None):
                 # Do not proceed with CSV updates or further processing
                 return
 
-        # Persist the complete ID set per BAM to avoid retaining large lists in memory.
-        try:
-            work_dir = job.context.metadata.get(
-                "work_dir", os.path.dirname(bam_path)
-            )
-            _persist_supplementary_read_ids(metadata, bam_path, work_dir)
-        except Exception:
-            # Keep the complete in-memory list as a safe fallback.
-            metadata.extracted_data.pop("supplementary_read_ids_path", None)
-
         # Step 4: Update master.csv if we have comprehensive data
         if metadata.extracted_data and "sample_id" in metadata.extracted_data:
             sample_id = metadata.extracted_data["sample_id"]
@@ -1442,6 +1496,8 @@ def bam_preprocessing_handler(job, center: str = None):
 
             # Create MasterCSVManager and update master.csv
             try:
+                from robin.analysis.master_csv_manager import MasterCSVManager
+
                 csv_manager = MasterCSVManager(work_dir)
 
                 # Extract BAM statistics for CSV update (dict comp inlined in 3.12)
@@ -1474,15 +1530,15 @@ def bam_preprocessing_handler(job, center: str = None):
                 )
                 bam_stats = {key: metadata.extracted_data.get(key, 0) for key in _bam_stat_keys}
 
-                # Update master.csv
-                csv_manager.update_master_csv(
-                    sample_id, bam_stats, metadata.extracted_data
-                )
-                
-                # Update analysis panel in master.csv (preserve from job context)
+                # Update the counters and panel together under the same CSV lock.
                 existing_target_panel = job.context.metadata.get("target_panel")
+                csv_manager.update_master_csv(
+                    sample_id,
+                    bam_stats,
+                    metadata.extracted_data,
+                    analysis_panel=existing_target_panel,
+                )
                 if existing_target_panel:
-                    csv_manager.update_analysis_panel(sample_id, existing_target_panel)
                     logger.info(f"Updated master.csv with analysis panel '{existing_target_panel}' for sample {sample_id}")
                 else:
                     logger.warning(f"No target_panel found in job context for sample {sample_id} - analysis_panel not set in master.csv")
@@ -1709,3 +1765,5 @@ def bam_preprocessing_handler(job, center: str = None):
     except Exception as e:
         job.context.add_error("preprocessing", str(e))
         logger.error(f"Error preprocessing {job.context.filepath}: {e}")
+    finally:
+        supplementary_ids.close()

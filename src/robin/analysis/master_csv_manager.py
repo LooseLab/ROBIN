@@ -6,6 +6,7 @@ This module provides functionality to create and update master.csv files
 for each sample, tracking comprehensive metadata across multiple BAM files.
 """
 
+import io
 import os
 import tempfile
 import pandas as pd
@@ -54,7 +55,12 @@ class MasterCSVManager:
             raise
 
     def update_master_csv(
-        self, sample_id: str, bam_data: Dict[str, Any], bam_info: Dict[str, Any]
+        self,
+        sample_id: str,
+        bam_data: Dict[str, Any],
+        bam_info: Dict[str, Any],
+        *,
+        analysis_panel: str | None = None,
     ) -> None:
         """Update or create master.csv file for a sample with new BAM data. Uses per-sample lock for full read-modify-write."""
         try:
@@ -72,6 +78,15 @@ class MasterCSVManager:
                 existing_data = self._update_combined_counters(existing_data, bam_data)
                 existing_data = self._update_run_info(existing_data, bam_info)
                 existing_data = self._update_bam_tracking(existing_data, bam_info)
+                if analysis_panel:
+                    # The separate panel update used to reload the CSV after the
+                    # counters were written. Preserve pandas' type inference and
+                    # missing-value handling without a second durable write.
+                    with io.StringIO() as buffer:
+                        pd.DataFrame([existing_data]).to_csv(buffer, index=False)
+                        buffer.seek(0)
+                        existing_data = self._load_existing_data(buffer)
+                    existing_data["analysis_panel"] = str(analysis_panel)
                 self._write_csv_internal(existing_data, master_csv_path)
 
             logger = logging.getLogger("robin.master_csv")
@@ -81,7 +96,7 @@ class MasterCSVManager:
             logger = logging.getLogger("robin.master_csv")
             logger.error(f"Error updating master.csv for {sample_id}: {e}")
 
-    def _load_existing_data(self, csv_path: str) -> Dict[str, Any]:
+    def _load_existing_data(self, csv_path: str | io.StringIO) -> Dict[str, Any]:
         """
         Load existing data from CSV or create default structure.
         
@@ -93,7 +108,7 @@ class MasterCSVManager:
         # Start with default structure to ensure all fields are present
         data = self._get_default_structure()
         
-        if os.path.exists(csv_path):
+        if isinstance(csv_path, io.StringIO) or os.path.exists(csv_path):
             try:
                 # Read without locking - atomic writes ensure we never see partial data
                 df = pd.read_csv(csv_path)

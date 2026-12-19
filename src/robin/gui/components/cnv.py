@@ -1899,7 +1899,7 @@ def add_cnv_section(launcher: Any, sample_dir: Path) -> None:
                 ], rows=[], pagination=20, class_size="table-xs",
             )
             try:
-                regional_cnv_table.props('multi-sort rows-per-page-options="[10,20,50,0]"')
+                regional_cnv_table.props('multi-sort rows-per-page-options=[10,20,50,0]')
             except Exception:
                 pass
 
@@ -1930,7 +1930,7 @@ def add_cnv_section(launcher: Any, sample_dir: Path) -> None:
                 columns=cnv_events_columns, rows=[], pagination=20, class_size="table-xs"
             )
             try:
-                cnv_events_table.props('multi-sort rows-per-page-options="[10,20,50,0]"')
+                cnv_events_table.props('multi-sort rows-per-page-options=[10,20,50,0]')
             except Exception:
                 pass
 

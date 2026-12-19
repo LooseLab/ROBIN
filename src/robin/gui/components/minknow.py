@@ -770,7 +770,7 @@ def add_minknow_sequencer_section(
                 positions_table.classes("w-full")
                 try:
                     positions_table.props(
-                        'multi-sort rows-per-page-options="[5,10,20]"'
+                        'multi-sort rows-per-page-options=[5,10,20]'
                     )
                 except Exception:
                     pass

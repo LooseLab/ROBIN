@@ -75,7 +75,10 @@ def _render_paged_df_table(
     )
     _, table = styled_server_paged_table(
         columns=columns,
-        rows=[],
+        rows=[
+            {**source_df.iloc[pos].to_dict(), "__row_idx": int(pos)}
+            for pos in page_state["filtered_positions"][:pd_default]
+        ],
         pagination=init_pagination,
         row_key="__row_idx",
         class_size=class_size,
@@ -1062,7 +1065,10 @@ def add_sample_details_target_genes(launcher: Any, sample_dir: Path) -> None:
                 )
                 _, gene_table = styled_server_paged_table(
                     columns=columns,
-                    rows=[],
+                    rows=[
+                        {**gene_rows_source[pos], "__row_idx": int(pos)}
+                        for pos in gene_page_state["filtered_positions"][:100]
+                    ],
                     pagination=gene_init_pagination,
                     row_key="__row_idx",
                     class_size="table-xs",
@@ -4327,7 +4333,7 @@ def add_coverage_section(launcher: Any, sample_dir: Path) -> None:
             )
             try:
                 target_cov_table.props(
-                    'multi-sort rows-per-page-options="[10,20,50,0]"'
+                    'multi-sort rows-per-page-options=[10,20,50,0]'
                 )
                 target_search.bind_value(target_cov_table, "filter")
             except Exception:

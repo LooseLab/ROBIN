@@ -81,7 +81,10 @@ def _render_paged_df_table(
     )
     _, table = styled_server_paged_table(
         columns=columns,
-        rows=[],
+        rows=[
+            {**source_df.iloc[pos].to_dict(), "__row_idx": int(pos)}
+            for pos in page_state["filtered_positions"][:pd_default]
+        ],
         pagination=init_pagination,
         row_key="__row_idx",
         class_size=class_size,
@@ -897,7 +900,10 @@ def _mount_fusion_pairs_table(rows: List[Dict[str, Any]]) -> None:
         )
         _, fusion_table = styled_server_paged_table(
             columns=columns,
-            rows=[],
+            rows=[
+                {**fusion_rows_source[pos], "__row_idx": int(pos)}
+                for pos in range(min(fusion_total, 100))
+            ],
             pagination=fusion_init_pagination,
             row_key="__row_idx",
             class_size="table-xs",

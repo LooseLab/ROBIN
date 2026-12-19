@@ -125,25 +125,47 @@ except ImportError:
 DISABLE_MEMORY_MANAGER = True  # os.getenv("ROBIN_DISABLE_MEMORY_MANAGER", "0") == "1"
 _HANDLER_IMPORT_ERRORS: Dict[str, str] = {}
 
-# Optional GUI hook integration
-try:
-    from robin.gui_launcher import (
-        send_gui_update as _gui_send_update,
-        UpdateType as _GUIUpdateType,
-        launch_gui as _gui_launch,
-    )
-except Exception as exc:
-    logging.getLogger(__name__).warning(
-        "GUI modules unavailable; NiceGUI will not start: %s", exc
-    )
+# Optional GUI hook integration.
+#
+# Keep this lazy. ``workflow_ray`` is imported by Ray workers as well as by
+# the driver, and importing ``gui_launcher`` here pulls in NiceGUI, FastAPI,
+# plotting code, and the complete GUI component graph in every worker. The
+# driver loads the real hooks immediately before it launches the GUI; workers
+# retain these lightweight no-op hooks.
+_GUI_HOOKS_LOADED = False
+_GUIUpdateType = None
 
-    def _gui_send_update(*args, **kwargs):
-        return None
 
-    _GUIUpdateType = None
+def _gui_send_update(*args, **kwargs):
+    return None
 
-    def _gui_launch(*args, **kwargs):
-        return None
+
+def _gui_launch(*args, **kwargs):
+    return None
+
+
+def _load_gui_hooks() -> None:
+    """Load NiceGUI integration only in the workflow driver process."""
+    global _GUI_HOOKS_LOADED, _GUIUpdateType, _gui_send_update, _gui_launch
+    if _GUI_HOOKS_LOADED:
+        return
+    _GUI_HOOKS_LOADED = True
+    try:
+        from robin.gui_launcher import (
+            send_gui_update,
+            UpdateType,
+            launch_gui,
+        )
+    except Exception as exc:
+        logging.getLogger(__name__).warning(
+            "GUI modules unavailable; NiceGUI will not start: %s", exc
+        )
+        return
+    _gui_send_update = send_gui_update
+    _GUIUpdateType = UpdateType
+    _gui_launch = launch_gui
+    from robin.gui_update_bridge import configure_gui_update_sender
+    configure_gui_update_sender(send_gui_update)
 
 
 # Import handlers
@@ -6513,6 +6535,8 @@ async def run(
     gui_launcher = None
     gui_publish_task = None
     try:
+        if with_gui:
+            _load_gui_hooks()
         if not with_gui:
             _print_styled("GUI disabled: running headless (--no-gui).", level="info")
         elif _GUIUpdateType is None:

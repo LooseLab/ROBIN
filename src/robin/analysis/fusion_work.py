@@ -31,7 +31,7 @@ from datetime import datetime
 from pathlib import Path
 from collections import defaultdict
 from itertools import combinations
-from typing import Dict, Any, Optional, List, Tuple, Set, Union
+from typing import Dict, Any, Optional, List, Tuple, Set, Union, Callable
 from dataclasses import dataclass, asdict
 
 # Third-party imports
@@ -40,12 +40,14 @@ import pandas as pd
 import pysam
 import networkx as nx
 from sklearn.cluster import DBSCAN
+import pyarrow as pa
 import pyarrow.parquet as pq
 import shutil
 from ncls import NCLS
 _HAS_NCLS = True
 
 # Local imports
+from robin.analysis.read_id_store import ReadIDStore
 from robin.analysis.master_bed_generator import FileLock
 from robin.classification_config import (
     get_fusion_threshold,
@@ -257,6 +259,8 @@ _all_gene_region_starts_cache: Dict[str, Dict[str, List[int]]] = {}
 _gene_region_ncls_cache: Dict[str, Dict[str, Tuple["NCLS", List[GeneRegion]]]] = {}
 _all_gene_region_ncls_cache: Dict[str, Dict[str, Tuple["NCLS", List[GeneRegion]]]] = {}
 _combined_gene_region_ncls_cache: Dict[str, Dict[str, Tuple["NCLS", List[TaggedGeneRegion]]]] = {}
+_gene_region_signatures = {}
+_MAX_CACHED_PANELS = 2
 
 # =============================================================================
 # UTILITY FUNCTIONS
@@ -671,14 +675,45 @@ def _load_bed_regions(bed_file: str) -> Dict[str, List[GeneRegion]]:
 
 def _ensure_gene_regions_loaded(target_panel: str) -> None:
     """Ensure gene regions are loaded into cache for the given target panel."""
-    logger.debug("_ensure_gene_regions_loaded called with target_panel='%s'", target_panel)
-    logger.debug("Current cache keys: %s", list(_gene_regions_cache.keys()))
-    
-    if target_panel not in _gene_regions_cache:
-        logger.debug("Loading gene regions for target_panel='%s'", target_panel)
-        gene_bed, all_gene_bed = _setup_file_paths(target_panel)
-        logger.debug("Resolved gene_bed='%s', all_gene_bed='%s'", gene_bed, all_gene_bed)
+    gene_bed, all_gene_bed = _setup_file_paths(target_panel)
 
+    def signature(path):
+        try:
+            info = os.stat(path)
+            return (os.path.realpath(path), info.st_size, info.st_mtime_ns)
+        except OSError:
+            return (os.path.realpath(path),)
+
+    panel_signature = signature(gene_bed)
+    genome_signature = signature(all_gene_bed)
+    panel_caches = (
+        _gene_regions_cache, _gene_region_starts_cache,
+        _gene_region_ncls_cache, _combined_gene_region_ncls_cache,
+    )
+    if _gene_region_signatures.get("genome") != genome_signature:
+        for cache in (*panel_caches, _all_gene_regions_cache,
+                      _all_gene_region_starts_cache, _all_gene_region_ncls_cache):
+            cache.clear()
+        _gene_region_signatures.clear()
+        _gene_region_signatures["genome"] = genome_signature
+
+    panel_key = ("panel", target_panel)
+    if _gene_region_signatures.get(panel_key) != panel_signature:
+        for cache in panel_caches:
+            cache.pop(target_panel, None)
+    if target_panel in _gene_regions_cache:
+        # Refresh insertion order to evict the least recently used panel.
+        _gene_regions_cache[target_panel] = _gene_regions_cache.pop(target_panel)
+        return
+
+    while len(_gene_regions_cache) >= _MAX_CACHED_PANELS:
+        oldest = next(iter(_gene_regions_cache))
+        for cache in panel_caches:
+            cache.pop(oldest, None)
+        _gene_region_signatures.pop(("panel", oldest), None)
+
+    if target_panel not in _gene_regions_cache:
+        _gene_region_signatures[panel_key] = panel_signature
         # Load target panel gene regions
         _gene_regions_cache[target_panel] = _load_bed_regions(gene_bed)
         total_regions = sum(len(regions) for regions in _gene_regions_cache[target_panel].values())
@@ -1758,6 +1793,7 @@ def process_bam_single_pass(
     sample_id: Optional[str] = None,
     supplementary_read_ids: Optional[List[str]] = None,
     supplementary_read_ids_complete: bool = False,
+    master_bed_sink: Optional[Callable[[pd.DataFrame], None]] = None,
 ) -> Tuple[Optional[pd.DataFrame], Optional[pd.DataFrame], Optional[pd.DataFrame]]:
     """
     Process BAM file in a single pass to find all fusion candidates.
@@ -1810,7 +1846,8 @@ def process_bam_single_pass(
         )
         
         # Convert supplementary_read_ids to set for fast lookup if provided
-        supplementary_reads_set = set(supplementary_read_ids) if supplementary_read_ids else None
+        supplementary_reads_set = (supplementary_read_ids if isinstance(supplementary_read_ids, (set, ReadIDStore))
+                                   else set(supplementary_read_ids)) if supplementary_read_ids else None
         
         # Collectors for all three fusion types
         target_read_alignments = {}  # read_id -> list of alignment rows
@@ -1818,14 +1855,20 @@ def process_bam_single_pass(
         master_bed_rows = []  # List of master BED alignment rows
         master_bed_chunks = []  # Chunked DataFrames to cap memory usage
         master_bed_chunk_size = 200000
+        master_bed_count = 0
 
         def _flush_master_bed_rows(rows: List[Dict[str, Any]]) -> None:
+            nonlocal master_bed_count
             if not rows:
                 return
             df = pd.DataFrame(rows)
             df = _optimize_fusion_dataframe(df)
             if not df.empty:
-                master_bed_chunks.append(df)
+                master_bed_count += len(df)
+                if master_bed_sink is None:
+                    master_bed_chunks.append(df)
+                else:
+                    master_bed_sink(df)
             rows.clear()
         
         reads_with_supplementary_count = 0
@@ -1838,59 +1881,40 @@ def process_bam_single_pass(
         min_overlap = get_fusion_threshold("gene_overlap")
         try:
             with pysam.AlignmentFile(bamfile, "rb") as bam:
+                references = bam.references
                 for read in bam:
-                    # Skip unmapped reads
-                    if read.is_unmapped:
+                    if read.flag & (4 | 256):  # unmapped or secondary
                         continue
-                    
-                    # Skip secondary alignments (we only process primary alignments)
-                    if read.is_secondary:
-                        continue
-                    
-                    # Get reference information
-                    ref_name = (
-                        bam.get_reference_name(read.reference_id)
-                        if read.reference_id >= 0
-                        else None
-                    )
-                    if not ref_name or ref_name == "chrM":
-                        continue
-                    
-                    # Single SA fetch for incomplete-list path (reused below for master BED parsing).
-                    # Complete-list path trusts preprocessing and fetches SA once at master BED stage.
+
+                    read_id = read.query_name
                     sa_tag_cached: Optional[str] = None
                     if supplementary_reads_set is not None and supplementary_read_ids_complete:
-                        if read.query_name not in supplementary_reads_set:
+                        if read_id not in supplementary_reads_set:
                             continue
                     else:
                         try:
                             sa_tag_cached = read.get_tag("SA")
                         except KeyError:
                             sa_tag_cached = None
-                        has_supplementary = (
-                            sa_tag_cached is not None or read.is_supplementary
-                        )
-                        # Optional: if we have a supplementary_read_ids list and the read is not in it,
-                        # keep the read only when it still has an SA tag (same as has_tag("SA") before).
-                        if supplementary_reads_set is not None and read.query_name not in supplementary_reads_set:
-                            if not has_supplementary:
-                                continue
-                        if not has_supplementary:
+                        if sa_tag_cached is None and not read.is_supplementary:
                             continue
-                    
+                    reference_id = read.reference_id
+                    ref_name = references[reference_id] if reference_id >= 0 else None
+                    if not ref_name or ref_name == "chrM":
+                        continue
+
                     # Skip all alignments for reads whose primary failed QS (decided when we saw the primary)
-                    if read.query_name in primary_qs_excluded:
+                    if read_id in primary_qs_excluded:
                         continue
                     
                     # Only check primary QS when we're on the primary alignment; then include/exclude the whole read
                     if not read.is_supplementary:
                         if not _primary_meets_min_qs(read):
-                            primary_qs_excluded.add(read.query_name)
+                            primary_qs_excluded.add(read_id)
                             continue
                     
                     # This read has supplementary alignments - process it for all fusion types (primary + supp)
                     reads_with_supplementary_count += 1
-                    read_id = read.query_name
                     ref_start = read.reference_start
                     ref_end = read.reference_end
                     mapping_span = ref_end - ref_start
@@ -2000,7 +2024,14 @@ def process_bam_single_pass(
                                     sa_strand = sa_parts[2]
                                     sa_cigar = sa_parts[3]
                                     sa_mapq = int(sa_parts[4])
-                                    sa_span, sa_query_span = _sa_alignment_spans(sa_cigar)
+                                    sa_tokens = re.findall(r"(\d+)([MIDNSHP=X])", sa_cigar)
+                                    sa_span = sa_query_span = 0
+                                    for length_text, operation in sa_tokens:
+                                        length = int(length_text)
+                                        if operation in "MDN=X":
+                                            sa_span += length
+                                        if operation in "MI=X":
+                                            sa_query_span += length
                                     sa_end = sa_pos + sa_span
                                     sa_span = sa_end - sa_pos
                                     
@@ -2012,7 +2043,6 @@ def process_bam_single_pass(
                                     if sa_chrom == "chrM" or sa_chrom == "M":
                                         continue
 
-                                    sa_tokens = re.findall(r"(\d+)([MIDNSHP=X])", sa_cigar)
                                     sa_read_start = (
                                         int(sa_tokens[0][0])
                                         if sa_tokens and sa_tokens[0][1] == "S"
@@ -2108,6 +2138,10 @@ def process_bam_single_pass(
                 target_df = _optimize_fusion_dataframe(target_df)
                 target_candidates = target_df if not target_df.empty else None
         
+        target_read_alignments.clear()
+        if target_candidates is not None:
+            del filtered_target_rows
+
         # Process genome-wide candidates (comprehension inlined in 3.12 for speed)
         genome_wide_candidates = None
         if genome_read_alignments:
@@ -2124,6 +2158,10 @@ def process_bam_single_pass(
                 genome_df = _optimize_fusion_dataframe(genome_df)
                 genome_wide_candidates = genome_df if not genome_df.empty else None
         
+        genome_read_alignments.clear()
+        if genome_wide_candidates is not None:
+            del filtered_genome_rows
+
         # Process master BED candidates
         master_bed_candidates = None
         if master_bed_rows:
@@ -2139,7 +2177,7 @@ def process_bam_single_pass(
         logger.info(
             f"Single-pass results: {len(target_candidates) if target_candidates is not None else 0} target, "
             f"{len(genome_wide_candidates) if genome_wide_candidates is not None else 0} genome-wide, "
-            f"{len(master_bed_candidates) if master_bed_candidates is not None else 0} master BED candidates"
+            f"{master_bed_count} master BED candidates"
         )
         
         return target_candidates, genome_wide_candidates, master_bed_candidates
@@ -2285,6 +2323,7 @@ def process_bam_with_staging(
     supplementary_read_ids: List[str] = [],
     work_dir: Optional[str] = None,
     batch_size: int = 10,
+    return_candidates: bool = True,
 ) -> Tuple[Dict[str, Any], bool]:
     """
     Fast per-file processing that saves results to staging area.
@@ -2318,10 +2357,14 @@ def process_bam_with_staging(
     if not work_dir:
         # Fallback to non-staging mode
         logger.warning("No work_dir provided - falling back to non-staging mode")
-        return process_bam_file(
+        results = process_bam_file(
             file_path, temp_dir, metadata, fusion_metadata,
             target_panel, has_supplementary, supplementary_read_ids, work_dir
-        ), False
+        )
+        if not return_candidates:
+            for name in ("target_candidates", "genome_wide_candidates", "master_bed_candidates"):
+                results.pop(name, None)
+        return results, False
     
     try:
         supplementary_read_ids_complete = bool(
@@ -2331,39 +2374,63 @@ def process_bam_with_staging(
         counter = _atomic_counter_increment(work_dir, sample_id)
         logger.debug(f"Assigned fusion file counter: {counter}")
         
-        # Process BAM file in single pass (combines all three operations)
-        target_candidates, genome_wide_candidates, master_bed_candidates = process_bam_single_pass(
-            file_path,
-            target_panel,
-            work_dir,
-            sample_id,
-            supplementary_read_ids,
-            supplementary_read_ids_complete,
-        )
-        
-        # Save only non-empty candidate types. The pending counter records processed
-        # BAMs independently, so empty placeholder Parquets are unnecessary.
         staging_dir = _get_staging_dir(work_dir, sample_id)
-        _staging_opts = {"index": False, "engine": "pyarrow", "compression": "snappy"}
+        staging_paths = [
+            os.path.join(staging_dir, f"{prefix}_{counter:06d}.parquet")
+            for prefix in ("target", "genome", "master_bed")
+        ]
+        temporary_paths = [path + ".tmp" for path in staging_paths]
+        writer = None
+        master_count = 0
 
-        target_staging = os.path.join(staging_dir, f"target_{counter:06d}.parquet")
-        genome_staging = os.path.join(staging_dir, f"genome_{counter:06d}.parquet")
-        master_bed_staging = os.path.join(staging_dir, f"master_bed_{counter:06d}.parquet")
+        def write_master_chunk(frame):
+            nonlocal writer, master_count
+            table = pa.Table.from_pandas(frame, preserve_index=False, nthreads=1)
+            if writer is None:
+                writer = pq.ParquetWriter(temporary_paths[2], table.schema, compression="snappy")
+            writer.write_table(table)
+            master_count += len(frame)
 
-        if target_candidates is not None and not target_candidates.empty:
-            target_candidates.to_parquet(target_staging, **_staging_opts)
-            logger.info(f"Saved {len(target_candidates)} target candidates to staging")
-        if genome_wide_candidates is not None and not genome_wide_candidates.empty:
-            genome_wide_candidates.to_parquet(genome_staging, **_staging_opts)
-            logger.debug(f"Saved {len(genome_wide_candidates)} genome-wide candidates to staging")
-        if master_bed_candidates is not None and not master_bed_candidates.empty:
-            master_bed_candidates.to_parquet(master_bed_staging, **_staging_opts)
-            logger.info(f"Saved {len(master_bed_candidates)} master BED candidates to staging")
-        
-        # Check if accumulation should run
-        # Note: This check is not atomic - multiple workers might see threshold reached
-        # The actual accumulation function will re-check inside the lock to prevent duplicate work
-        pending_count = _increment_pending_count(work_dir, sample_id, delta=1)
+        try:
+            scan_options = {} if return_candidates else {"master_bed_sink": write_master_chunk}
+            try:
+                target_candidates, genome_wide_candidates, master_bed_candidates = process_bam_single_pass(
+                    file_path, target_panel, work_dir, sample_id,
+                    supplementary_read_ids, supplementary_read_ids_complete,
+                    **scan_options,
+                )
+            finally:
+                if writer is not None:
+                    writer.close()
+
+            candidates = (target_candidates, genome_wide_candidates, master_bed_candidates)
+            counts = [len(frame) if frame is not None else 0 for frame in candidates]
+            counts[2] += master_count
+            for path, frame in zip(temporary_paths, candidates):
+                if frame is not None and not frame.empty:
+                    pq.write_table(
+                        pa.Table.from_pandas(frame, preserve_index=False, nthreads=1),
+                        path, compression="snappy",
+                    )
+
+            # Publish completed files and their pending count together.
+            with FileLock(os.path.join(work_dir, sample_id, "_locks", "fusion_staging.lock"), timeout=300):
+                published = []
+                try:
+                    for temporary, destination in zip(temporary_paths, staging_paths):
+                        if os.path.exists(temporary):
+                            os.replace(temporary, destination)
+                            published.append(destination)
+                    pending_count = _increment_pending_count(work_dir, sample_id, delta=1)
+                except Exception:
+                    for path in published:
+                        os.unlink(path)
+                    raise
+        finally:
+            for temporary in temporary_paths:
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
+
         should_accumulate = pending_count >= batch_size
         
         logger.info(
@@ -2377,20 +2444,16 @@ def process_bam_with_staging(
         
         results = {
             "has_supplementary": True,
-            "target_candidates_count": (
-                len(target_candidates) if target_candidates is not None else 0
-            ),
-            "genome_wide_candidates_count": (
-                len(genome_wide_candidates) if genome_wide_candidates is not None else 0
-            ),
-            "master_bed_candidates_count": (
-                len(master_bed_candidates) if (master_bed_candidates is not None) else 0
-            ),
-            "target_candidates": target_candidates,
-            "genome_wide_candidates": genome_wide_candidates,
-            "master_bed_candidates": master_bed_candidates,
+            "target_candidates_count": counts[0],
+            "genome_wide_candidates_count": counts[1],
+            "master_bed_candidates_count": counts[2],
         }
-        
+        if return_candidates:
+            results.update(zip(
+                ("target_candidates", "genome_wide_candidates", "master_bed_candidates"),
+                candidates,
+            ))
+
         return results, should_accumulate
         
     except Exception as e:
@@ -2398,13 +2461,36 @@ def process_bam_with_staging(
         import traceback
         logger.error(traceback.format_exc())
         # Fall back to non-staging mode on error
-        return process_bam_file(
+        results = process_bam_file(
             file_path, temp_dir, metadata, fusion_metadata,
             target_panel, has_supplementary, supplementary_read_ids, work_dir
-        ), False
+        )
+        if not return_candidates:
+            for name in ("target_candidates", "genome_wide_candidates", "master_bed_candidates"):
+                results.pop(name, None)
+        return results, False
 
 
 def accumulate_fusion_candidates(
+    work_dir: str,
+    sample_id: str,
+    target_panel: str,
+    force: bool = False,
+    batch_size: int = 10,
+    reference: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Serialize accumulation with publication of completed staging files."""
+    try:
+        with FileLock(os.path.join(work_dir, sample_id, "_locks", "fusion_staging.lock"), timeout=300):
+            return _accumulate_fusion_candidates(
+                work_dir, sample_id, target_panel, force, batch_size, reference
+            )
+    except Exception as exc:
+        logger.error("Could not accumulate fusion candidates for %s: %s", sample_id, exc)
+        return {"status": "error", "error": str(exc)}
+
+
+def _accumulate_fusion_candidates(
     work_dir: str,
     sample_id: str,
     target_panel: str,
@@ -2533,6 +2619,12 @@ def accumulate_fusion_candidates(
                     logger.warning(
                         f"Error moving {candidate_type} staging file {os.path.basename(file_path)}: {e}"
                     )
+                    recovered_counts = {
+                        kind: _candidate_row_count(kind, work_dir, sample_id)
+                        for kind in ("target_candidates", "genome_wide_candidates", "master_bed_candidates")
+                    }
+                    _save_fusion_counts(work_dir, sample_id, recovered_counts)
+                    raise
             return total_rows, dataset_paths
 
         # Load the baseline before appending. If fusion_counts.json does not yet
@@ -2667,7 +2759,7 @@ def accumulate_fusion_candidates(
         logger.info(
             f"Fusion batch accumulation complete for {sample_id}: "
             f"{pending_count} BAMs in {elapsed:.2f}s "
-            f"({elapsed/pending_count:.3f}s per BAM)"
+            f"({elapsed/max(1, pending_count):.3f}s per BAM)"
         )
         
         return {
@@ -2814,6 +2906,32 @@ def process_bam_file(
         }
 
 
+def _route_fusion_evidence(frame, pairs, read_genes, pair_reads):
+    """Select evidence once per row, preserving the requested pair and row order."""
+    frame["read_id"] = frame["read_id"].astype(str)
+    pairs = list(pairs)
+    relevant = set(pairs)
+    positions = defaultdict(list)
+    for index, (read_id, gene) in enumerate(
+        frame[["read_id", "col4"]].itertuples(index=False, name=None)
+    ):
+        gene = str(gene)
+        genes = read_genes.get(read_id, ())
+        if gene not in genes:
+            continue
+        for other in genes:
+            if other == gene:
+                continue
+            pair = (gene, other) if gene < other else (other, gene)
+            if pair in relevant and read_id in pair_reads[pair]:
+                positions[pair].append(index)
+    for pair in pairs:
+        if pair in positions:
+            subset = frame.iloc[positions[pair]].copy()
+            subset["tag"] = ",".join(pair)
+            yield subset
+
+
 def _rebuild_filtered_fusion_candidates(
     candidate_type: str,
     output_csv_name: str,
@@ -2878,19 +2996,9 @@ def _rebuild_filtered_fusion_candidates(
         ):
             if batch.empty or "read_id" not in batch.columns:
                 continue
-            batch = batch.copy()
-            batch["read_id"] = batch["read_id"].astype(str)
-            tagged_batches = []
-            for pair in valid_pairs:
-                subset = batch[
-                    batch["read_id"].isin(pair_to_read_ids[pair])
-                    & batch["col4"].astype(str).isin(pair)
-                ]
-                if subset.empty:
-                    continue
-                subset = subset.copy()
-                subset["tag"] = ",".join(pair)
-                tagged_batches.append(subset)
+            tagged_batches = list(_route_fusion_evidence(
+                batch, valid_pairs, read_to_genes, pair_to_read_ids
+            ))
             if not tagged_batches:
                 continue
 
@@ -2980,10 +3088,7 @@ def _generate_output_files(
         "fusion_candidates_all_processed.pkl",
     )
 
-    # Master BED candidate handling temporarily disabled for performance testing
-    master_bed_candidates = None
-    
-    # Create sv_count.txt file with content "0" if it doesn't exist
+    master_bed_size = 0
 
     # Create sv_count.txt file with content "0" if it doesn't exist
     sv_count_file = os.path.join(work_dir, sample_id, "sv_count.txt")
@@ -3003,12 +3108,10 @@ def _generate_output_files(
     # This is called incrementally as data accumulates. For large datasets, we use an incremental
     # approach: only process NEW staging files and merge with existing breakpoints.
     if generate_master_bed and batman_mode:
-        master_bed_candidates = _load_fusion_candidates_parquet("master_bed_candidates", work_dir, sample_id)
-    
-    #ToDo: This is the slow code from here.
+        master_bed_size = _candidate_row_count("master_bed_candidates", work_dir, sample_id)
     
     master_bed_breakpoint_changed = False
-    if master_bed_candidates is not None and not master_bed_candidates.empty:
+    if master_bed_size:
         master_bed_breakpoint_changed = _generate_master_bed_breakpoint_bed(
             sample_id, 
             fusion_metadata, 
@@ -3239,88 +3342,94 @@ def _load_analysis_counter(sample_id: str, work_dir: str) -> int:
     return 0
 
 
+_BREAKPOINT_INPUT_COLUMNS = (
+    "read_id", "col4", "is_supplementary", "reference_id",
+    "reference_start", "reference_end", "mapping_quality", "mapping_span", "strand",
+)
+
+
+def _breakpoint_alignment_columns(primary_df, supplementary_df):
+    required = ["reference_id", "reference_start", "reference_end"]
+    optional = ["mapping_quality", "mapping_span", "strand"]
+    return required + [
+        name for name in optional
+        if name in primary_df.columns and name in supplementary_df.columns
+    ]
+
+
+def _breakpoint_alignment_values(row, columns):
+    values = dict(zip(columns, row))
+    def optional(name, default):
+        value = values.get(name)
+        if value is None or (isinstance(value, float) and pd.isna(value)):
+            return default
+        return int(value) if isinstance(default, int) else value
+
+    return (
+        row[0], int(row[1]), int(row[2]),
+        optional("mapping_quality", 0), optional("mapping_span", 0),
+        optional("strand", "."),
+    )
+
+
+def _breakpoint_pairs(primaries, supplementaries, read_id):
+    for primary in primaries:
+        for supplementary in supplementaries:
+            yield {
+                "read_id": read_id,
+                "primary_chrom": primary[0],
+                "primary_start": primary[1],
+                "primary_end": primary[2],
+                "supp_chrom": supplementary[0],
+                "supp_start": supplementary[1],
+                "supp_end": supplementary[2],
+                "primary_mapq": primary[3],
+                "primary_span": primary[4],
+                "supp_mapq": supplementary[3],
+                "supp_span": supplementary[4],
+                "primary_strand": primary[5],
+                "supp_strand": supplementary[5],
+            }
+
+
 def _create_breakpoint_pairs_vectorized(
     primary_df: pd.DataFrame,
     supplementary_df: pd.DataFrame,
     read_id: str,
 ) -> List[Dict[str, Any]]:
-    """
-    Create breakpoint pairs using vectorized Pandas operations (much faster than nested loops).
-    
-    This function uses Pandas merge to create the cartesian product efficiently,
-    which is significantly faster than nested Python loops.
-    
-    Args:
-        primary_df: DataFrame with primary alignments for a single read
-        supplementary_df: DataFrame with supplementary alignments for a single read
-        read_id: Read ID
-    
-    Returns:
-        List of breakpoint pair dictionaries
-    """
+    """Create the primary/supplementary Cartesian product without a DataFrame join."""
     if primary_df.empty or supplementary_df.empty:
         return []
-    
-    # Prepare primary alignments
-    primary_cols = ["reference_id", "reference_start", "reference_end"]
-    if "mapping_quality" in primary_df.columns:
-        primary_cols.append("mapping_quality")
-    if "mapping_span" in primary_df.columns:
-        primary_cols.append("mapping_span")
-    if "strand" in primary_df.columns:
-        primary_cols.append("strand")
-    
-    # Prepare supplementary alignments
-    supp_cols = ["reference_id", "reference_start", "reference_end"]
-    if "mapping_quality" in supplementary_df.columns:
-        supp_cols.append("mapping_quality")
-    if "mapping_span" in supplementary_df.columns:
-        supp_cols.append("mapping_span")
-    if "strand" in supplementary_df.columns:
-        supp_cols.append("strand")
-    
-    # Select only the columns we need
-    primaries = primary_df[primary_cols].copy()
-    supplementaries = supplementary_df[supp_cols].copy()
-    
-    # Add a key column for cross join
-    primaries["_key"] = 1
-    supplementaries["_key"] = 1
-    
-    # Perform cross join using merge (much faster than nested loops)
-    pairs_df = primaries.merge(
-        supplementaries,
-        on="_key",
-        suffixes=("_primary", "_supplementary")
-    ).drop("_key", axis=1)
-    
-    # Convert to list of dictionaries
-    def _opt_val(r, name, default):
-        v = getattr(r, name, None)
-        if v is None or (isinstance(v, float) and pd.isna(v)):
-            return default
-        return int(v) if isinstance(default, int) else v
+    columns = _breakpoint_alignment_columns(primary_df, supplementary_df)
+    primaries = [
+        _breakpoint_alignment_values(row, columns)
+        for row in primary_df[columns].itertuples(index=False, name=None)
+    ]
+    supplementaries = [
+        _breakpoint_alignment_values(row, columns)
+        for row in supplementary_df[columns].itertuples(index=False, name=None)
+    ]
+    return list(_breakpoint_pairs(primaries, supplementaries, read_id))
 
-    breakpoint_pairs = []
-    for row in pairs_df.itertuples(index=False, name="Row"):
-        pair = {
-            "read_id": read_id,
-            "primary_chrom": row.reference_id_primary,
-            "primary_start": int(row.reference_start_primary),
-            "primary_end": int(row.reference_end_primary),
-            "supp_chrom": row.reference_id_supplementary,
-            "supp_start": int(row.reference_start_supplementary),
-            "supp_end": int(row.reference_end_supplementary),
-        }
-        pair["primary_mapq"] = _opt_val(row, "mapping_quality_primary", 0)
-        pair["primary_span"] = _opt_val(row, "mapping_span_primary", 0)
-        pair["supp_mapq"] = _opt_val(row, "mapping_quality_supplementary", 0)
-        pair["supp_span"] = _opt_val(row, "mapping_span_supplementary", 0)
-        pair["primary_strand"] = _opt_val(row, "strand_primary", ".")
-        pair["supp_strand"] = _opt_val(row, "strand_supplementary", ".")
-        breakpoint_pairs.append(pair)
-    
-    return breakpoint_pairs
+
+def _iter_breakpoint_pairs(primary_df, supplementary_df, read_ids):
+    """Group alignment tuples once and retain the caller's read and row order."""
+    columns = _breakpoint_alignment_columns(primary_df, supplementary_df)
+    wanted = set(read_ids)
+
+    def group(frame):
+        grouped = defaultdict(list)
+        for read_id, *row in zip(*(frame[column] for column in ["read_id", *columns])):
+            if read_id in wanted and not pd.isna(read_id):
+                grouped[read_id].append(_breakpoint_alignment_values(row, columns))
+        return grouped
+
+    primaries = group(primary_df)
+    supplementaries = group(supplementary_df)
+    for read_id in read_ids:
+        yield from _breakpoint_pairs(
+            primaries.get(read_id, ()), supplementaries.get(read_id, ()), read_id
+        )
 
 
 def _merge_nearby_events(
@@ -3420,6 +3529,8 @@ def _cluster_breakpoint_pairs_dbscan(
     breakpoint_pairs: List[Dict[str, Any]],
     cluster_distance: int = 5000,
     min_read_support: int = 3,
+    cached_clusters: Optional[Dict] = None,
+    updated_chromosomes: Optional[Set] = None,
 ) -> List[Dict[str, Any]]:
     """
     Cluster breakpoint pairs using DBSCAN algorithm for efficient O(n log n) clustering.
@@ -3451,16 +3562,21 @@ def _cluster_breakpoint_pairs_dbscan(
     
     # Group pairs by chromosome combination (required for clustering)
     pairs_by_chrom = {}
-    for i, pair in enumerate(breakpoint_pairs):
+    for pair in breakpoint_pairs:
         chrom_key = (pair["primary_chrom"], pair["supp_chrom"])
         if chrom_key not in pairs_by_chrom:
             pairs_by_chrom[chrom_key] = []
-        pairs_by_chrom[chrom_key].append((i, pair))
+        pairs_by_chrom[chrom_key].append(pair)
     
     clustered_pairs = []
     
     # Cluster within each chromosome combination
     for chrom_key, chrom_pairs in pairs_by_chrom.items():
+        if cached_clusters is not None and updated_chromosomes is not None and (
+            chrom_key in cached_clusters and chrom_key not in updated_chromosomes
+        ):
+            clustered_pairs.extend(cached_clusters[chrom_key])
+            continue
         if len(chrom_pairs) == 0:
             continue
         
@@ -3472,9 +3588,7 @@ def _cluster_breakpoint_pairs_dbscan(
             len(chrom_pairs),
         )
         
-        # Extract indices and pairs
-        indices = [idx for idx, _ in chrom_pairs]
-        pairs = [pair for _, pair in chrom_pairs]
+        pairs = chrom_pairs
         
         if max_dbscan_pairs > 0 and len(pairs) > max_dbscan_pairs:
             fallback_start = time.time()
@@ -3489,6 +3603,8 @@ def _cluster_breakpoint_pairs_dbscan(
                 min_read_support=min_read_support,
             )
             clustered_pairs.extend(fallback_pairs)
+            if cached_clusters is not None:
+                cached_clusters[chrom_key] = fallback_pairs
             logger.debug(
                 "Canonical fallback done: retained=%d, time=%.3fs",
                 len(fallback_pairs),
@@ -3514,8 +3630,27 @@ def _cluster_breakpoint_pairs_dbscan(
         
         # Cluster using DBSCAN
         dbscan_start = time.time()
-        clustering = DBSCAN(eps=eps, min_samples=min_samples, metric='manhattan')
-        labels = clustering.fit_predict(features)
+        clustering = DBSCAN(
+            eps=eps, min_samples=min_samples, metric="manhattan", n_jobs=1
+        )
+        # Preserve first-occurrence order so DBSCAN resolves shared border
+        # points in the same order. Weights retain duplicate-point density.
+        sample = features[:1024]
+        if len(features) >= 256 and len(set(map(tuple, sample))) * 2 <= len(sample):
+            unique, first, inverse, counts = np.unique(
+                features, axis=0, return_index=True, return_inverse=True,
+                return_counts=True,
+            )
+            if len(unique) * 2 <= len(features):
+                order = np.argsort(first)
+                unique_labels = clustering.fit_predict(
+                    unique[order], sample_weight=counts[order]
+                )
+                labels = unique_labels[np.argsort(order)[inverse]]
+            else:
+                labels = clustering.fit_predict(features)
+        else:
+            labels = clustering.fit_predict(features)
         logger.debug(
             "DBSCAN fitted: eps=%.1f, min_samples=%d, labels=%d, time=%.3fs",
             eps,
@@ -3532,26 +3667,22 @@ def _cluster_breakpoint_pairs_dbscan(
             
             if label not in clusters:
                 clusters[label] = {
-                    "indices": [],
-                    "pairs": [],
                     "read_ids": set(),
-                    "primary_starts": [],
-                    "primary_ends": [],
-                    "supp_starts": [],
-                    "supp_ends": [],
+                    "primary_start": pairs[idx]["primary_start"],
+                    "primary_end": pairs[idx]["primary_end"],
+                    "supp_start": pairs[idx].get("supp_start", 0),
+                    "supp_end": pairs[idx].get("supp_end", 0),
                     "primary_mapqs": [],
                     "primary_spans": [],
                     "supp_mapqs": [],
                     "supp_spans": [],
                 }
             
-            clusters[label]["indices"].append(indices[idx])
-            clusters[label]["pairs"].append(pairs[idx])
             clusters[label]["read_ids"].add(pairs[idx]["read_id"])
-            clusters[label]["primary_starts"].append(pairs[idx]["primary_start"])
-            clusters[label]["primary_ends"].append(pairs[idx]["primary_end"])
-            clusters[label]["supp_starts"].append(pairs[idx].get("supp_start", 0))
-            clusters[label]["supp_ends"].append(pairs[idx].get("supp_end", 0))
+            clusters[label]["primary_start"] = min(clusters[label]["primary_start"], pairs[idx]["primary_start"])
+            clusters[label]["primary_end"] = max(clusters[label]["primary_end"], pairs[idx]["primary_end"])
+            clusters[label]["supp_start"] = min(clusters[label]["supp_start"], pairs[idx].get("supp_start", 0))
+            clusters[label]["supp_end"] = max(clusters[label]["supp_end"], pairs[idx].get("supp_end", 0))
             
             # Optional fields
             if "primary_mapq" in pairs[idx]:
@@ -3565,6 +3696,7 @@ def _cluster_breakpoint_pairs_dbscan(
         
         # Create clustered breakpoint pairs
         clustered_before_support = 0
+        previous_cluster_count = len(clustered_pairs)
         for label, cluster_data in clusters.items():
             clustered_before_support += 1
             if len(cluster_data["read_ids"]) < min_read_support:
@@ -3572,11 +3704,11 @@ def _cluster_breakpoint_pairs_dbscan(
             
             clustered_pair = {
                 "primary_chrom": pairs[0]["primary_chrom"],
-                "primary_start": min(cluster_data["primary_starts"]),
-                "primary_end": max(cluster_data["primary_ends"]),
+                "primary_start": cluster_data["primary_start"],
+                "primary_end": cluster_data["primary_end"],
                 "supp_chrom": pairs[0]["supp_chrom"],
-                "supp_start": min(cluster_data["supp_starts"]),
-                "supp_end": max(cluster_data["supp_ends"]),
+                "supp_start": cluster_data["supp_start"],
+                "supp_end": cluster_data["supp_end"],
                 "read_count": len(cluster_data["read_ids"]),
                 "read_ids": cluster_data["read_ids"],
             }
@@ -3593,10 +3725,13 @@ def _cluster_breakpoint_pairs_dbscan(
             
             clustered_pairs.append(clustered_pair)
         
+        if cached_clusters is not None:
+            cached_clusters[chrom_key] = clustered_pairs[previous_cluster_count:]
+
         logger.debug(
             "DBSCAN chrom group done: clusters=%d, retained=%d, time=%.3fs",
             clustered_before_support,
-            len([p for p in clustered_pairs if p["primary_chrom"] == chrom_key[0] and p["supp_chrom"] == chrom_key[1]]),
+            len(clustered_pairs) - previous_cluster_count,
             time.time() - chrom_start,
         )
     
@@ -3710,7 +3845,9 @@ def _extract_master_bed_breakpoints(
     
     if work_dir and sample_id:
         load_start = time.time()
-        master_bed_df = _load_fusion_candidates_parquet("master_bed_candidates", work_dir, sample_id)
+        master_bed_df = _load_fusion_candidates_parquet(
+            "master_bed_candidates", work_dir, sample_id, columns=list(_BREAKPOINT_INPUT_COLUMNS)
+        )
         if master_bed_df is not None and not master_bed_df.empty:
             logger.debug(f"Loaded {len(master_bed_df)} master BED candidates from Parquet for breakpoint extraction")
         logger.debug(
@@ -3847,73 +3984,12 @@ def _extract_master_bed_breakpoints(
         # A breakpoint pair represents a potential rearrangement event
         cluster_distance = 500  # Maximum distance for clustering breakpoint pairs (5kb)
         
-        # Build breakpoint pairs: for each read, pair its primary alignment with each supplementary alignment
-        # Optimized: use vectorized operations instead of iterrows()
-        breakpoint_pairs = []
-        
-        # Group by read_id for efficient lookup
-        groupby_start = time.time()
-        primary_indices_by_read = primary_filtered.groupby("read_id", observed=True).indices
-        supplementary_indices_by_read = supplementary_filtered.groupby("read_id", observed=True).indices
-        logger.debug(
-            "Grouped by read_id in %.3fs (primary_groups=%d, supplementary_groups=%d)",
-            time.time() - groupby_start,
-            len(primary_indices_by_read),
-            len(supplementary_indices_by_read),
-        )
-        
-        pair_creation_start = time.time()
-        # Sort reads_with_both to ensure deterministic processing order
-        # This prevents different results when DataFrames have different row orders
-        missing_primary = 0
-        missing_supplementary = 0
-        total_pairs = 0
-        reads_processed = 0
-        empty_primary = primary_filtered.iloc[0:0]
-        empty_supplementary = supplementary_filtered.iloc[0:0]
-        for read_id in sorted(reads_with_both):
-            # Get all primary and supplementary alignments for this read
-            primary_idx = primary_indices_by_read.get(read_id)
-            supplementary_idx = supplementary_indices_by_read.get(read_id)
-            read_primaries = (
-                primary_filtered.iloc[primary_idx]
-                if primary_idx is not None
-                else empty_primary
-            )
-            read_supplementaries = (
-                supplementary_filtered.iloc[supplementary_idx]
-                if supplementary_idx is not None
-                else empty_supplementary
-            )
-            
-            if read_primaries.empty or read_supplementaries.empty:
-                if primary_idx is None:
-                    missing_primary += 1
-                if supplementary_idx is None:
-                    missing_supplementary += 1
-                continue
-            
-            # Create pairs using vectorized Pandas operations (much faster than nested loops)
-            reads_processed += 1
-            pairs = _create_breakpoint_pairs_vectorized(read_primaries, read_supplementaries, read_id)
-            breakpoint_pairs.extend(pairs)
-            total_pairs += len(pairs)
-        
-        logger.debug(
-            "Created breakpoint pairs in %.3fs (reads_processed=%d, total_pairs=%d, "
-            "missing_primary=%d, missing_supplementary=%d)",
-            time.time() - pair_creation_start,
-            reads_processed,
-            total_pairs,
-            missing_primary,
-            missing_supplementary,
+        del primary_df, supplementary_df, master_bed_df
+        breakpoint_pairs = _iter_breakpoint_pairs(
+            primary_filtered, supplementary_filtered, sorted(reads_with_both)
         )
         if processed_read_ids is not None and reads_with_both:
             processed_read_ids.update(reads_with_both)
-        
-        if not breakpoint_pairs:
-            logger.debug("No breakpoint pairs created")
-            return breakpoints
         
         # Cluster breakpoint pairs using canonicalized endpoint keys
         clustering_start = time.time()
@@ -3921,10 +3997,9 @@ def _extract_master_bed_breakpoints(
             breakpoint_pairs, bin_size=500, min_read_support=min_read_support
         )
         logger.debug(
-            "Clustered breakpoint pairs in %.3fs (clustered=%d, original_pairs=%d)",
+            "Clustered breakpoint pairs in %.3fs (clustered=%d)",
             time.time() - clustering_start,
             len(clustered_pairs),
-            len(breakpoint_pairs),
         )
         
         # Filter for breakpoint pairs with sufficient read support (already filtered in DBSCAN, but keep for safety)
@@ -3944,8 +4019,7 @@ def _extract_master_bed_breakpoints(
         if len(supported_pairs) > 0:
             logger.info(
                 f"Found {len(supported_pairs)} master BED breakpoint pairs "
-                f"supported by >= {min_read_support} reads (out of {len(clustered_pairs)} clustered pairs, "
-                f"{len(breakpoint_pairs)} original pairs)"
+                f"supported by >= {min_read_support} reads (out of {len(clustered_pairs)} clustered pairs)"
             )
             
             # Extract breakpoint coordinates for both primary and supplementary regions
@@ -3981,12 +4055,12 @@ def _extract_master_bed_breakpoints(
                 max_read_count = max(p["read_count"] for p in clustered_pairs)
                 logger.debug(
                     f"No master BED breakpoint pairs found with >= {min_read_support} read support. "
-                    f"Found {len(clustered_pairs)} clustered pairs from {len(breakpoint_pairs)} original pairs. "
+                    f"Found {len(clustered_pairs)} clustered pairs. "
                     f"Maximum read count in any cluster: {max_read_count}"
                 )
             else:
                 logger.debug(
-                    f"No clustered breakpoint pairs created from {len(breakpoint_pairs)} original pairs"
+                    "No clustered breakpoint pairs created"
                 )
     
     logger.debug(
@@ -4039,6 +4113,7 @@ def _extract_master_bed_breakpoints_incremental(
         # BED format: chrom, start, end, name, score, strand
         existing_start = time.time()
         try:
+            bin_width = _get_cnv_bin_width(work_dir, sample_id)
             with open(previous_bed_file, "r") as f:
                 for line in f:
                     if line.strip():
@@ -4051,7 +4126,6 @@ def _extract_master_bed_breakpoints_incremental(
                             # Calculate midpoint (original breakpoint location)
                             midpoint = (bed_start + bed_end) // 2
                             # Estimate original breakpoint (region is +/- bin_width around breakpoint)
-                            bin_width = _get_cnv_bin_width(work_dir, sample_id)
                             original_start = max(0, midpoint - bin_width)
                             original_end = midpoint + bin_width
                             existing_breakpoints.append({
@@ -4120,7 +4194,9 @@ def _extract_master_bed_breakpoints_incremental(
     new_master_bed_dfs = []
     for staging_file in new_master_bed_files:
         try:
-            df = pd.read_parquet(staging_file)
+            parquet = pq.ParquetFile(staging_file)
+            columns = [name for name in _BREAKPOINT_INPUT_COLUMNS if name in parquet.schema_arrow.names]
+            df = parquet.read(columns=columns, use_threads=False).to_pandas(use_threads=False)
             if not df.empty:
                 new_master_bed_dfs.append(df)
         except Exception as e:
@@ -4181,52 +4257,10 @@ def _extract_master_bed_breakpoints_incremental(
 
     primary_filtered = primary_df[primary_df["read_id"].isin(reads_with_both)].copy()
     supplementary_filtered = supplementary_df[supplementary_df["read_id"].isin(reads_with_both)].copy()
-    primary_indices_by_read = primary_filtered.groupby("read_id", observed=True).indices
-    supplementary_indices_by_read = supplementary_filtered.groupby("read_id", observed=True).indices
-    logger.debug(
-        "Filtered reads_with_both in %.3fs (reads=%d, primary_rows=%d, supplementary_rows=%d)",
-        time.time() - new_data_start,
-        len(reads_with_both),
-        len(primary_filtered),
-        len(supplementary_filtered),
+    del new_master_bed_dfs, new_master_bed_df, primary_df, supplementary_df
+    breakpoint_pairs = _iter_breakpoint_pairs(
+        primary_filtered, supplementary_filtered, sorted(reads_with_both)
     )
-
-    breakpoint_pairs: List[Dict[str, Any]] = []
-    empty_primary = primary_filtered.iloc[0:0]
-    empty_supplementary = supplementary_filtered.iloc[0:0]
-    pair_start = time.time()
-    for read_id in sorted(reads_with_both):
-        primary_idx = primary_indices_by_read.get(read_id)
-        supplementary_idx = supplementary_indices_by_read.get(read_id)
-        read_primaries = (
-            primary_filtered.iloc[primary_idx]
-            if primary_idx is not None
-            else empty_primary
-        )
-        read_supplementaries = (
-            supplementary_filtered.iloc[supplementary_idx]
-            if supplementary_idx is not None
-            else empty_supplementary
-        )
-        if read_primaries.empty or read_supplementaries.empty:
-            continue
-        pairs = _create_breakpoint_pairs_vectorized(read_primaries, read_supplementaries, read_id)
-        breakpoint_pairs.extend(pairs)
-    logger.debug(
-        "Created incremental breakpoint pairs in %.3fs (pairs=%d, reads=%d)",
-        time.time() - pair_start,
-        len(breakpoint_pairs),
-        len(reads_with_both),
-    )
-
-    if breakpoint_pairs:
-        processed_read_ids.update(reads_with_both)
-    if DEBUG_MASTER_BED_INCREMENTAL:
-        logger.debug(
-            "Incremental master BED: new_reads=%d, breakpoint_pairs=%d",
-            len(reads_with_both),
-            len(breakpoint_pairs),
-        )
 
     def _endpoint_key(chrom: str, pos: int, strand: str) -> Tuple[str, int, str]:
         if bin_size > 0:
@@ -4279,6 +4313,9 @@ def _extract_master_bed_breakpoints_incremental(
                     "supp_strand": b_key[2],
                 }
             )
+
+    if touched_keys:
+        processed_read_ids.update(reads_with_both)
 
     for pair in new_supported_pairs:
         if pair["primary_start"] > 0 and pair["primary_end"] > pair["primary_start"]:
@@ -4379,16 +4416,6 @@ def _generate_master_bed_breakpoint_bed(
         # Extract master BED breakpoints
         # For large datasets, use incremental approach: only process new staging files
         # and merge with existing breakpoints from previous BED file
-        load_start = time.time()
-        master_bed_candidates = _load_fusion_candidates_parquet("master_bed_candidates", work_dir, sample_id)
-        master_bed_size = len(master_bed_candidates) if master_bed_candidates is not None and not master_bed_candidates.empty else 0
-        logger.debug(
-            "Loaded master BED candidates in %.3fs (rows=%d)",
-            time.time() - load_start,
-            master_bed_size,
-        )
-        
-        
         # Always prefer incremental extraction when new staging files are available
         # Only process NEW staging files and merge with existing breakpoints
         extract_start = time.time()
@@ -4512,6 +4539,50 @@ def _generate_master_bed_breakpoint_bed(
         return False
 
 
+def _master_bed_summary_alignments(paths, min_mapq, processed_read_ids):
+    """Read only breakpoint columns, discarding already processed alignment rows."""
+    primary_ids, supplementary_ids = set(), set()
+    primaries, supplementaries = [], []
+    if not paths:
+        return primary_ids, supplementary_ids, primaries, supplementaries
+    schema = pq.ParquetFile(paths[0]).schema_arrow
+    if "read_id" not in schema.names or not (
+        "col4" in schema.names or "is_supplementary" in schema.names
+    ):
+        return None
+    columns = [name for name in _BREAKPOINT_INPUT_COLUMNS if name in schema.names]
+    for path in paths:
+        parquet = pq.ParquetFile(path)
+        available = [name for name in columns if name in parquet.schema_arrow.names]
+        for batch in parquet.iter_batches(columns=available, batch_size=200000, use_threads=False):
+            frame = batch.to_pandas(use_threads=False)
+            for column in columns:
+                if column not in frame:
+                    frame[column] = None
+            if "col4" in columns:
+                primary_mask = frame["col4"] == "master_bed_region"
+                supplementary_mask = frame["col4"] == "master_bed_supplementary"
+                if "mapping_quality" in columns:
+                    supplementary_mask &= frame["mapping_quality"] >= min_mapq
+            else:
+                primary_mask = frame["is_supplementary"] == False
+                supplementary_mask = frame["is_supplementary"] == True
+            unprocessed = (
+                ~frame["read_id"].isin(processed_read_ids) if processed_read_ids else None
+            )
+            for mask, ids, chunks in (
+                (primary_mask, primary_ids, primaries),
+                (supplementary_mask, supplementary_ids, supplementaries),
+            ):
+                ids.update(frame.loc[mask, "read_id"].unique())
+                if unprocessed is not None:
+                    mask &= unprocessed
+                selected = frame.loc[mask]
+                if not selected.empty:
+                    chunks.append(selected)
+    return primary_ids, supplementary_ids, primaries, supplementaries
+
+
 def _generate_master_bed_events_summary(
     sample_id: str,
     fusion_metadata: FusionMetadata,
@@ -4546,12 +4617,17 @@ def _generate_master_bed_events_summary(
         processed_read_ids: Set[str] = set()
         cached_breakpoint_pairs: List[Dict[str, Any]] = []
         state_loaded = False
+        state = {}
         if os.path.exists(state_path):
             try:
                 with open(state_path, "rb") as f:
                     state = pickle.load(f)
-                processed_read_ids = set(state.get("processed_read_ids", []))
-                cached_breakpoint_pairs = list(state.get("breakpoint_pairs", []))
+                processed_read_ids = state.get("processed_read_ids", set())
+                if not isinstance(processed_read_ids, set):
+                    processed_read_ids = set(processed_read_ids)
+                cached_breakpoint_pairs = state.get("breakpoint_pairs", [])
+                if not isinstance(cached_breakpoint_pairs, list):
+                    cached_breakpoint_pairs = list(cached_breakpoint_pairs)
                 state_loaded = True
                 logger.debug(
                     "Loaded master BED events state (reads=%d, pairs=%d)",
@@ -4564,67 +4640,31 @@ def _generate_master_bed_events_summary(
                     state_path,
                     e,
                 )
-        # Load master BED candidates from Parquet
-        load_start = time.time()
-        master_bed_df = _load_fusion_candidates_parquet("master_bed_candidates", work_dir, sample_id)
-        logger.debug(
-            "Loaded master BED candidates in %.3fs (rows=%d)",
-            time.time() - load_start,
-            len(master_bed_df) if master_bed_df is not None else 0,
+        paths = _candidate_paths("master_bed_candidates", work_dir, sample_id)
+        signatures = {}
+        for path in paths:
+            stat = os.stat(path)
+            signatures[path] = (stat.st_size, stat.st_mtime_ns)
+        summary_file = os.path.join(work_dir, sample_id, "master_bed_events_summary.csv")
+        summary_settings = (
+            min_mapq, min_read_support, cluster_distance,
+            int(os.environ.get("ROBIN_DBSCAN_MAX_PAIRS", "100000")),
         )
-        
-        if master_bed_df is None or master_bed_df.empty:
-            logger.debug("No master BED candidates found - skipping events summary generation")
-            # Write empty file so GUI knows there's no data
+        if (
+            state_loaded and state.get("parts") == signatures
+            and state.get("summary_settings") == summary_settings
+            and os.path.exists(summary_file)
+        ):
+            return
+        alignments = _master_bed_summary_alignments(paths, min_mapq, processed_read_ids)
+        if alignments is None:
+            logger.debug("Missing required columns in master BED candidates")
+            return
+        primary_read_ids, supplementary_read_ids, primaries, supplementaries = alignments
+        if not primary_read_ids or not supplementary_read_ids:
             summary_file = os.path.join(work_dir, sample_id, "master_bed_events_summary.csv")
             pd.DataFrame().to_csv(summary_file, index=False)
             return
-        
-        # Check required columns
-        if "read_id" not in master_bed_df.columns:
-            logger.debug("Missing required column (read_id) in master BED candidates")
-            return
-        
-        # Filter to only high-quality supplementary mappings (MapQ >= min_mapq)
-        filter_start = time.time()
-        if "mapping_quality" in master_bed_df.columns and "col4" in master_bed_df.columns:
-            high_quality_mask = (
-                (master_bed_df["col4"] == "master_bed_region") |
-                (master_bed_df["mapping_quality"] >= min_mapq)
-            )
-            master_bed_df = master_bed_df[high_quality_mask].copy()
-            
-            if master_bed_df.empty:
-                logger.debug(f"No high-quality mappings found (MapQ >= {min_mapq})")
-                summary_file = os.path.join(work_dir, sample_id, "master_bed_events_summary.csv")
-                pd.DataFrame().to_csv(summary_file, index=False)
-                return
-        logger.debug(
-            "Filtered master BED candidates in %.3fs (rows=%d)",
-            time.time() - filter_start,
-            len(master_bed_df),
-        )
-        
-        # Separate primary and supplementary alignments using col4
-        if "col4" in master_bed_df.columns:
-            primary_df = master_bed_df[master_bed_df["col4"] == "master_bed_region"].copy()
-            supplementary_df = master_bed_df[master_bed_df["col4"] == "master_bed_supplementary"].copy()
-        else:
-            if "is_supplementary" not in master_bed_df.columns:
-                logger.debug("Missing required columns (col4 or is_supplementary)")
-                return
-            primary_df = master_bed_df[master_bed_df["is_supplementary"] == False].copy()
-            supplementary_df = master_bed_df[master_bed_df["is_supplementary"] == True].copy()
-        
-        if primary_df.empty or supplementary_df.empty:
-            logger.debug("Need both primary and supplementary alignments")
-            summary_file = os.path.join(work_dir, sample_id, "master_bed_events_summary.csv")
-            pd.DataFrame().to_csv(summary_file, index=False)
-            return
-        
-        # Find reads with both primary and supplementary alignments
-        primary_read_ids = set(primary_df["read_id"].unique())
-        supplementary_read_ids = set(supplementary_df["read_id"].unique())
         reads_with_both = primary_read_ids & supplementary_read_ids
         if state_loaded:
             new_reads_with_both = reads_with_both - processed_read_ids
@@ -4647,52 +4687,33 @@ def _generate_master_bed_events_summary(
             pd.DataFrame().to_csv(summary_file, index=False)
             return
         
-        # Filter to only reads with both
-        primary_filtered = primary_df[primary_df["read_id"].isin(reads_with_both)].copy()
-        supplementary_filtered = supplementary_df[supplementary_df["read_id"].isin(reads_with_both)].copy()
-        
+        # Keep historical rows for reads which only now acquire a counterpart.
+        primary_filtered = pd.concat(
+            [frame[frame["read_id"].isin(reads_with_both)] for frame in primaries],
+            ignore_index=True,
+        )
+        supplementary_filtered = pd.concat(
+            [frame[frame["read_id"].isin(reads_with_both)] for frame in supplementaries],
+            ignore_index=True,
+        )
+        del alignments, primaries, supplementaries
+
         # Build breakpoint pairs
         pair_start = time.time()
-        breakpoint_pairs = []
+        breakpoint_pairs = cached_breakpoint_pairs if state_loaded else []
         if state_loaded and cached_breakpoint_pairs:
-            breakpoint_pairs.extend(cached_breakpoint_pairs)
             logger.debug(
                 "Starting with cached breakpoint pairs: %d",
                 len(cached_breakpoint_pairs),
             )
-        primary_by_read = primary_filtered.groupby("read_id", observed=True)
-        supplementary_by_read = supplementary_filtered.groupby("read_id", observed=True)
-        logger.debug("primary by read: %d", len(primary_by_read))
-        logger.debug("supplementary by read: %d", len(supplementary_by_read))
-        reads_with_both_list = list(reads_with_both)
-        total_reads_with_both = len(reads_with_both_list)
-        logger.debug("Reads with both alignments to process: %d", total_reads_with_both)
-        progress_interval = max(1, total_reads_with_both // 10)
-        empty_pair_skips = 0
-        for idx, read_id in enumerate(reads_with_both_list, start=1):
-            if idx == 1 or idx % progress_interval == 0 or idx == total_reads_with_both:
-                logger.debug(
-                    "Breakpoint pair progress: %d/%d (%.1f%%)",
-                    idx,
-                    total_reads_with_both,
-                    (idx / total_reads_with_both) * 100 if total_reads_with_both else 100.0,
-                )
-            read_primaries = primary_by_read.get_group(read_id) if read_id in primary_by_read.groups else pd.DataFrame()
-            read_supplementaries = supplementary_by_read.get_group(read_id) if read_id in supplementary_by_read.groups else pd.DataFrame()
-            
-            if read_primaries.empty or read_supplementaries.empty:
-                empty_pair_skips += 1
-                continue
-            
-            # Use vectorized breakpoint pair creation (much faster than nested loops)
-            pairs = _create_breakpoint_pairs_vectorized(read_primaries, read_supplementaries, read_id)
-            breakpoint_pairs.extend(pairs)
-        logger.debug(
-            "Breakpoint pair build complete: reads_processed=%d, empty_pair_skips=%d, pairs_total=%d",
-            total_reads_with_both,
-            empty_pair_skips,
-            len(breakpoint_pairs),
-        )
+        new_pairs = list(_iter_breakpoint_pairs(
+            primary_filtered, supplementary_filtered, list(reads_with_both)
+        ))
+        updated_chromosomes = {
+            (pair["primary_chrom"], pair["supp_chrom"]) for pair in new_pairs
+        }
+        breakpoint_pairs.extend(new_pairs)
+        del new_pairs, primary_filtered, supplementary_filtered
         processed_read_ids.update(reads_with_both)
         
         if not breakpoint_pairs:
@@ -4707,8 +4728,16 @@ def _generate_master_bed_events_summary(
         )
         # Cluster similar breakpoint pairs using DBSCAN (much faster than O(n²) nested loops)
         cluster_start = time.time()
+        cluster_settings = (
+            cluster_distance, min_read_support, int(os.environ.get("ROBIN_DBSCAN_MAX_PAIRS", "100000"))
+        )
+        cached_clusters = (
+            state.get("clusters", {}) if state.get("cluster_settings") == cluster_settings else {}
+        )
         clustered_pairs = _cluster_breakpoint_pairs_dbscan(
-            breakpoint_pairs, cluster_distance=cluster_distance, min_read_support=min_read_support
+            breakpoint_pairs, cluster_distance=cluster_distance,
+            min_read_support=min_read_support, cached_clusters=cached_clusters,
+            updated_chromosomes=updated_chromosomes,
         )
         logger.debug(f"clustered pairs: {len(clustered_pairs)}")
         logger.debug(
@@ -4787,6 +4816,10 @@ def _generate_master_bed_events_summary(
         try:
             save_state_start = time.time()
             state = {
+                "clusters": cached_clusters,
+                "cluster_settings": cluster_settings,
+                "parts": signatures,
+                "summary_settings": summary_settings,
                 "processed_read_ids": processed_read_ids,
                 "breakpoint_pairs": breakpoint_pairs,
                 "updated_at": time.time(),
@@ -4880,7 +4913,12 @@ def _generate_fusion_breakpoint_bed(
                 for csv_path, source in csv_paths:
                     if not os.path.exists(csv_path):
                         continue
-                    for chunk in pd.read_csv(csv_path, chunksize=200000):
+                    for chunk in pd.read_csv(
+                        csv_path, chunksize=200000,
+                        usecols=lambda name: name in {
+                            "read_id", "reference_id", "reference_start", "reference_end", "col4"
+                        },
+                    ):
                         if "read_id" not in chunk.columns:
                             continue
                         read_ids = set(chunk["read_id"].dropna().unique())
@@ -4913,7 +4951,12 @@ def _generate_fusion_breakpoint_bed(
             for csv_path, source in csv_paths:
                 if not os.path.exists(csv_path):
                     continue
-                for chunk in pd.read_csv(csv_path, chunksize=200000):
+                for chunk in pd.read_csv(
+                        csv_path, chunksize=200000,
+                        usecols=lambda name: name in {
+                            "read_id", "reference_id", "reference_start", "reference_end", "col4"
+                        },
+                    ):
                     if "read_id" not in chunk.columns:
                         continue
                     read_ids = set(chunk["read_id"].dropna().unique())
@@ -5180,6 +5223,21 @@ def _get_counts_path(work_dir: str, sample_id: str) -> str:
     return os.path.join(sample_dir, "fusion_counts.json")
 
 
+def _candidate_paths(candidate_type, work_dir, sample_id):
+    _migrate_legacy_parquet_to_dataset(work_dir, sample_id)
+    directory = _get_parquet_dataset_dir(work_dir, sample_id, candidate_type)
+    paths = sorted(glob.glob(os.path.join(directory, "*.parquet")))
+    if not paths:
+        legacy = _get_parquet_paths(work_dir, sample_id).get(candidate_type)
+        if legacy and os.path.exists(legacy):
+            paths = [legacy]
+    return paths
+
+
+def _candidate_row_count(candidate_type, work_dir, sample_id):
+    return _count_parquet_rows(_candidate_paths(candidate_type, work_dir, sample_id))
+
+
 def _count_parquet_rows(paths: List[str]) -> int:
     total = 0
     for path in paths:
@@ -5255,6 +5313,7 @@ def _load_fusion_candidates_parquet(
     candidate_type: str,
     work_dir: str,
     sample_id: str,
+    columns: Optional[List[str]] = None,
 ) -> Optional[pd.DataFrame]:
     """
     Load fusion candidates from Parquet file.
@@ -5272,7 +5331,13 @@ def _load_fusion_candidates_parquet(
         dataset_dir = _get_parquet_dataset_dir(work_dir, sample_id, candidate_type)
         dataset_files = glob.glob(os.path.join(dataset_dir, "*.parquet"))
         if dataset_files:
-            df = pd.read_parquet(dataset_dir, engine="pyarrow")
+            available = None
+            if columns is not None:
+                names = pq.ParquetDataset(dataset_dir).schema.names
+                available = [name for name in columns if name in names]
+            df = pd.read_parquet(
+                dataset_dir, engine="pyarrow", columns=available, use_threads=False
+            )
             if df.empty:
                 logger.debug(f"Parquet dataset {dataset_dir} exists but is empty")
                 return None
@@ -5282,7 +5347,13 @@ def _load_fusion_candidates_parquet(
         parquet_paths = _get_parquet_paths(work_dir, sample_id)
         parquet_path = parquet_paths.get(candidate_type)
         if parquet_path and os.path.exists(parquet_path):
-            df = pd.read_parquet(parquet_path, engine="pyarrow")
+            available = None
+            if columns is not None:
+                names = pq.ParquetFile(parquet_path).schema_arrow.names
+                available = [name for name in columns if name in names]
+            df = pd.read_parquet(
+                parquet_path, engine="pyarrow", columns=available, use_threads=False
+            )
             if df.empty:
                 logger.debug(f"Parquet file {parquet_path} exists but is empty")
                 return None  # Treat empty file same as missing file
@@ -5321,8 +5392,8 @@ def _iter_fusion_candidates_parquet_batches(
         for path in paths:
             try:
                 parquet_file = pq.ParquetFile(path)
-                for batch in parquet_file.iter_batches(columns=columns, batch_size=batch_size):
-                    df = batch.to_pandas()
+                for batch in parquet_file.iter_batches(columns=columns, batch_size=batch_size, use_threads=False):
+                    df = batch.to_pandas(use_threads=False)
                     if not df.empty:
                         yield df
             except Exception as e:
@@ -6419,7 +6490,7 @@ def _generate_fusion_summary_files(output_file: str, processed_data: dict) -> No
 
 def preprocess_fusion_data_standalone(
     fusion_data: pd.DataFrame, output_file: str
-) -> None:
+) -> bool:
     """Standalone version of fusion data preprocessing for CPU-bound execution with memory optimization.
     
     Applies filtering to require at least 3 supporting reads per gene pair
@@ -6473,17 +6544,19 @@ def preprocess_fusion_data_standalone(
             gene_pairs = valid_gene_pairs
 
             gene_groups_test = get_gene_network(gene_pairs)
-            gene_groups = []
-
-            for gene_group in gene_groups_test:
-                # Count unique reads for this gene group (simpler approach)
-                gene_group_reads = annotated_data[goodpairs][
-                    annotated_data[goodpairs]["col4"].isin(gene_group)
-                ]
-                unique_read_count = gene_group_reads["read_id"].nunique()
-                min_support = get_fusion_threshold("read_support")
-                if unique_read_count >= min_support:  # Require minimum supporting reads for reliable fusion detection
-                    gene_groups.append(gene_group)
+            gene_to_group = {
+                gene: index
+                for index, group in enumerate(gene_groups_test)
+                for gene in group
+            }
+            good = annotated_data.loc[goodpairs, ["col4", "read_id"]]
+            group_ids = good["col4"].map(gene_to_group)
+            support_counts = good.groupby(group_ids, observed=True)["read_id"].nunique()
+            min_support = get_fusion_threshold("read_support")
+            gene_groups = [
+                group for index, group in enumerate(gene_groups_test)
+                if support_counts.get(index, 0) >= min_support
+            ]
 
             processed_data.update(
                 {
@@ -6519,11 +6592,13 @@ def preprocess_fusion_data_standalone(
         
         # Free the processed data immediately
         del processed_data
+        return True
 
     except Exception as e:
         logger.error(f"Error pre-processing fusion data: {str(e)}")
         import traceback
         logger.debug(f"Exception details: {traceback.format_exc()}")
+        return False
 
 
 # =============================================================================

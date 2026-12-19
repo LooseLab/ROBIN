@@ -37,6 +37,9 @@ def launch_gui(
             "NiceGUI is not available. Please install it with: pip install nicegui"
         )
 
+    from robin.gui_update_bridge import configure_gui_update_sender
+    configure_gui_update_sender(send_gui_update)
+
     launcher = GUILauncher(host, port, reload)
 
     # Normalize monitored directory to an absolute path to avoid CWD issues

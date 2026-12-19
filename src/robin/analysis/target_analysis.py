@@ -29,6 +29,7 @@ import re
 from pathlib import Path
 from typing import Dict, Any, Optional, List, Tuple
 from dataclasses import dataclass
+from functools import lru_cache
 from io import StringIO
 import numpy as np
 import pandas as pd
@@ -42,6 +43,10 @@ from robin.analysis.bam_sanitize import (
     is_samtools_tool_error,
     iter_alignments,
 )
+from robin.analysis.target_coverage import (
+    scan_target_coverage, UnsupportedCoverageInput, StagedGroupSum,
+)
+from robin.analysis.read_id_store import ReadIDStore
 from robin.analysis.snp_processing import write_clair_variant_display_files
 from robin.utils.clairs_to_docker import (
     ClairsToImageError,
@@ -68,7 +73,12 @@ CLAIRS_TO_IMAGE = os.environ.get(
 
 # Fast Parquet I/O (matches fusion_work / accumulation pipelines)
 _PARQUET_WRITE_KWARGS = {"index": False, "engine": "pyarrow", "compression": "snappy"}
-_PARQUET_READ_KWARGS = {"engine": "pyarrow"}
+_PARQUET_READ_KWARGS = {"engine": "pyarrow", "use_threads": False}
+_TARGET_KEYS = ["chrom", "startpos", "endpos", "name"]
+_GENOME_KEYS = ["#rname", "startpos", "endpos"]
+_GENOME_VALUES = ["numreads", "covbases", "meandepth"]
+_STAGED_READS = "_target_reads"
+_STAGED_SIGNATURE = "_target_read_signature"
 
 
 _LOCAL_CLAIRS_TO_MODES = {"local", "bundled", "embedded"}
@@ -364,6 +374,31 @@ def _remove_bam_and_index(bam_path: str, logger: Optional[logging.Logger] = None
     _unlink_quietly(f"{bam_path}.bai", logger)
 
 
+def _publish_indexed_bam(temporary: str, destination: str) -> None:
+    """Install an indexed BAM, keeping the old BAM if index publication fails."""
+    temporary_index = f"{temporary}.bai"
+    destination_index = f"{destination}.bai"
+    backup = f"{temporary}.{uuid.uuid4().hex}.previous.bai"
+    had_index = os.path.isfile(destination_index)
+    if had_index:
+        try:
+            os.link(destination_index, backup)
+        except OSError:
+            shutil.copy2(destination_index, backup)
+    try:
+        os.replace(temporary_index, destination_index)
+        try:
+            os.replace(temporary, destination)
+        except BaseException:
+            if had_index:
+                os.replace(backup, destination_index)
+            else:
+                _unlink_quietly(destination_index)
+            raise
+    finally:
+        _unlink_quietly(backup)
+
+
 def sample_needs_target_bam_finalize(sample_dir: str) -> bool:
     """
     True when leftover ``batch_*.bam`` files or pending staging still need a
@@ -382,7 +417,7 @@ def sample_needs_target_bam_finalize(sample_dir: str) -> bool:
 
 
 def _htslib_threads_arg(threads: int) -> str:
-    return f"-@{max(1, int(threads))}"
+    return f"-@{max(0, int(threads))}"
 
 
 def merge_bams(
@@ -390,13 +425,26 @@ def merge_bams(
     *input_bams: str,
     threads: int = 1,
     force: bool = False,
+    write_index: bool = False,
 ) -> None:
-    """Merge BAMs with htslib compression threads (``samtools merge -@``)."""
+    """Merge BAMs using fast compression, optionally writing a BAI in the same pass."""
     args: List[str] = []
     if force:
         args.append("-f")
-    args.extend([_htslib_threads_arg(threads), "-o", output_bam, *input_bams])
-    pysam.merge(*args)
+    args.extend([_htslib_threads_arg(threads), "-l", "1"])
+    if write_index:
+        args.extend(["--write-index", "-o", f"{output_bam}##idx##{output_bam}.bai", *input_bams])
+    else:
+        args.extend(["-o", output_bam, *input_bams])
+    try:
+        pysam.merge(*args)
+    except pysam.SamtoolsError as exc:
+        # Older samtools builds may not support writing the index during merge.
+        if not write_index or "write-index" not in str(exc) or "unrecognized option" not in str(exc):
+            raise
+        merge_bams(output_bam, *input_bams, threads=threads, force=force)
+    if write_index and not os.path.exists(f"{output_bam}.bai"):
+        index_bam(output_bam, threads=threads)
 
 
 def index_bam(bam_path: str, index_path: Optional[str] = None, *, threads: int = 1) -> None:
@@ -413,6 +461,7 @@ def fold_bam_into_target(
     *,
     logger: Optional[logging.Logger] = None,
     threads: Optional[int] = None,
+    consume_incoming: bool = False,
 ) -> str:
     """
     Fold ``incoming_bam_path`` into the running ``target.bam`` using at most two inputs.
@@ -435,39 +484,45 @@ def fold_bam_into_target(
         )
         return "skipped_empty"
 
-    if not os.path.exists(target_bam_path):
-        shutil.copy2(incoming_bam_path, target_bam_path)
-        incoming_bai = f"{incoming_bam_path}.bai"
-        if os.path.exists(incoming_bai):
-            shutil.copy2(incoming_bai, f"{target_bam_path}.bai")
-        else:
-            index_bam(target_bam_path, threads=threads)
-        logger.info(
-            "Initialized target.bam from %s", os.path.basename(incoming_bam_path)
-        )
-        return "copied"
-
     sample_dir = os.path.dirname(os.path.abspath(target_bam_path))
     temp_merged = os.path.join(sample_dir, _TARGET_FOLD_TMP_NAME)
     _remove_bam_and_index(temp_merged, logger)
+    initial = not os.path.exists(target_bam_path)
+    try:
+        if initial:
+            if consume_incoming:
+                # Internal batch files remain available for retry until the new
+                # target pair is published and the caller removes the batch.
+                try:
+                    os.link(incoming_bam_path, temp_merged)
+                except OSError:
+                    shutil.copy2(incoming_bam_path, temp_merged)
+            else:
+                shutil.copy2(incoming_bam_path, temp_merged)
+            incoming_bai = f"{incoming_bam_path}.bai"
+            if os.path.exists(incoming_bai):
+                shutil.copy2(incoming_bai, f"{temp_merged}.bai")
+            else:
+                index_bam(temp_merged, threads=threads)
+        else:
+            merge_bams(
+                temp_merged,
+                target_bam_path,
+                incoming_bam_path,
+                threads=threads,
+                force=True,
+                write_index=True,
+            )
+        # Publish only after the new BAM and its index have both been produced.
+        if not os.path.isfile(f"{temp_merged}.bai"):
+            raise RuntimeError("Target merge did not produce a BAI")
+        _publish_indexed_bam(temp_merged, target_bam_path)
+    finally:
+        _remove_bam_and_index(temp_merged, logger)
 
-    merge_bams(
-        temp_merged,
-        target_bam_path,
-        incoming_bam_path,
-        threads=threads,
-        force=True,
-    )
-    index_bam(temp_merged, threads=threads)
-
-    os.replace(temp_merged, target_bam_path)
-    temp_bai = f"{temp_merged}.bai"
-    target_bai = f"{target_bam_path}.bai"
-    if os.path.exists(temp_bai):
-        os.replace(temp_bai, target_bai)
-    else:
-        _unlink_quietly(target_bai, logger)
-        index_bam(target_bam_path, threads=threads)
+    if initial:
+        logger.info("Initialized target.bam from %s", os.path.basename(incoming_bam_path))
+        return "copied"
 
     logger.info(
         "Folded %s into running target.bam via 2-way merge (%s threads)",
@@ -497,18 +552,9 @@ def _load_bed_regions(bedfile: str) -> List[Tuple[str, int, int]]:
 CLAIRS_REGION_PADDING_BP = 5_000
 
 
-def _padded_bed_path(
-    bedfile: str,
-    output_dir: str,
-    padding_bp: int = CLAIRS_REGION_PADDING_BP,
-) -> str:
-    """Create a merged, padded BED for SNP/INDEL read extraction and ClairS."""
-    source = Path(bedfile)
-    padded_path = Path(output_dir) / "clairs_targets_padded_5kb.bed"
-    padded_path.parent.mkdir(parents=True, exist_ok=True)
-
+def _build_padded_regions(bedfile: str, padding_bp: int):
     intervals: List[Tuple[str, int, int]] = []
-    with source.open("r", encoding="utf-8") as handle:
+    with Path(bedfile).open("r", encoding="utf-8") as handle:
         for line in handle:
             line = line.strip()
             if not line or line.startswith("#"):
@@ -533,13 +579,49 @@ def _padded_bed_path(
         else:
             merged.append((chrom, start, end))
 
-    with padded_path.open("w", encoding="utf-8") as handle:
+    return tuple(merged)
+
+
+@lru_cache(maxsize=4)
+def _cached_padded_regions(bedfile: str, padding_bp: int, signature: tuple):
+    return _build_padded_regions(bedfile, padding_bp)
+
+
+def _padded_bed_path(
+    bedfile: str,
+    output_dir: str,
+    padding_bp: int = CLAIRS_REGION_PADDING_BP,
+) -> str:
+    """Create or reuse a merged, padded BED for SNP/INDEL read extraction and ClairS."""
+    source = Path(bedfile).resolve()
+    output = Path(output_dir) / "clairs_targets_padded_5kb.bed"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    signature = _file_signature(source)
+    if source.stat().st_size <= 2_000_000:
+        merged = _cached_padded_regions(str(source), padding_bp, signature)
+    else:
+        merged = _build_padded_regions(str(source), padding_bp)
+
+    def lines():
         for chrom, start, end in merged:
-            handle.write(f"{chrom}\t{start}\t{end}\n")
-    return str(padded_path)
+            yield f"{chrom}\t{start}\t{end}\n"
+
+    if output.is_file():
+        from itertools import zip_longest
+        with output.open(encoding="utf-8") as existing:
+            if all(a == b for a, b in zip_longest(existing, lines())):
+                return str(output)
+    path = output.parent / f".padded-bed-{uuid.uuid4().hex}.tmp"
+    try:
+        with path.open("x", encoding="utf-8") as temporary:
+            temporary.writelines(lines())
+        os.replace(path, output)
+    finally:
+        _unlink_quietly(str(path))
+    return str(output)
 
 
-def run_bedtools(bamfile, bedfile, tempbamfile, regions: Optional[List[Tuple[str, int, int]]] = None):
+def run_bedtools(bamfile, bedfile, tempbamfile, regions: Optional[List[Tuple[str, int, int]]] = None, *, create_index: bool = True):
     """
     Extract target regions from BAM file, keeping all mappings (primary, secondary, supplementary)
     for reads that overlap the target regions.
@@ -560,6 +642,7 @@ def run_bedtools(bamfile, bedfile, tempbamfile, regions: Optional[List[Tuple[str
         Pre-loaded BED regions to avoid repeated parsing
     """
     logger = logging.getLogger("robin.target")
+    scratch = os.path.join(os.path.dirname(os.path.abspath(tempbamfile)), f".target-filter-{uuid.uuid4().hex}.bam")
 
     try:
         # Step 1: Extract read names from primary alignments overlapping target regions
@@ -577,18 +660,26 @@ def run_bedtools(bamfile, bedfile, tempbamfile, regions: Optional[List[Tuple[str
             # Create empty BAM file
             with pysam.AlignmentFile(bamfile, "rb") as in_bam:
                 header = in_bam.header.copy()
-                with pysam.AlignmentFile(tempbamfile, "wb", header=header) as out_bam:
+                with pysam.AlignmentFile(scratch, "wb", header=header, format_options=[b"level=1"]) as out_bam:
                     pass
-            pysam.index(tempbamfile)
-            return
-        
-        _extract_target_reads(bamfile, regions, tempbamfile, logger)
+            if create_index:
+                pysam.index(scratch)
+        else:
+            _extract_target_reads(bamfile, regions, scratch, logger, create_index=create_index)
+
+        if os.path.exists(f"{scratch}.bai"):
+            _publish_indexed_bam(scratch, tempbamfile)
+        else:
+            os.replace(scratch, tempbamfile)
+            _unlink_quietly(f"{tempbamfile}.bai", logger)
         return
 
     except Exception as e:
         logger.error(f"Error in run_bedtools: {e}")
         import traceback
         logger.error(traceback.format_exc())
+    finally:
+        _remove_bam_and_index(scratch, logger)
 
 
 def _extract_target_reads(
@@ -596,9 +687,15 @@ def _extract_target_reads(
     regions: List[Tuple[str, int, int]],
     tempbamfile: str,
     logger: logging.Logger,
+    *,
+    create_index: bool = True,
 ) -> None:
     """Write alignments for reads overlapping ``regions`` into ``tempbamfile``."""
-    read_names = set()
+    with ReadIDStore() as read_names:
+        _select_and_write_target_reads(bamfile, regions, tempbamfile, logger, read_names, create_index)
+
+
+def _select_and_write_target_reads(bamfile, regions, tempbamfile, logger, read_names, create_index):
     with pysam.AlignmentFile(bamfile, "rb") as in_bam:
         use_index = bool(in_bam.has_index()) if hasattr(in_bam, "has_index") else bam_index_exists(bamfile)
         if use_index:
@@ -650,12 +747,13 @@ def _extract_target_reads(
         logger.warning("No reads found overlapping target regions")
         with pysam.AlignmentFile(bamfile, "rb") as in_bam:
             header = in_bam.header.copy()
-            with pysam.AlignmentFile(tempbamfile, "wb", header=header) as out_bam:
+            with pysam.AlignmentFile(tempbamfile, "wb", header=header, format_options=[b"level=1"]) as out_bam:
                 pass
-        try:
-            pysam.index(tempbamfile)
-        except Exception as index_exc:
-            logger.debug("Could not index empty target BAM %s: %s", tempbamfile, index_exc)
+        if create_index:
+            try:
+                pysam.index(tempbamfile)
+            except Exception as index_exc:
+                logger.debug("Could not index empty target BAM %s: %s", tempbamfile, index_exc)
         return
 
     logger.debug(f"Step 2: Extracting all alignments for {len(read_names)} read names")
@@ -664,7 +762,7 @@ def _extract_target_reads(
     names = read_names
     with pysam.AlignmentFile(bamfile, "rb") as in_bam:
         header = in_bam.header.copy()
-        with pysam.AlignmentFile(tempbamfile, "wb", header=header) as out_bam:
+        with pysam.AlignmentFile(tempbamfile, "wb", header=header, format_options=[b"level=1"]) as out_bam:
             for read in iter_alignments(in_bam, until_eof=True):
                 if read.query_name in names:
                     out_bam.write(read)
@@ -685,6 +783,8 @@ def _extract_target_reads(
         return
 
     logger.debug(f"Output BAM file size: {file_size} bytes")
+    if not create_index:
+        return
     try:
         pysam.index(tempbamfile)
         logger.info(
@@ -728,25 +828,38 @@ def get_covdfs(bamfile, bedfile=None):
     length mismatch, samtools coverage/bedcov abort; we then recount from
     readable alignments in-place so the rest of the sample can continue.
     """
+    genome, targets, _ = _get_coverage_and_read_counts(bamfile, bedfile)
+    return genome, targets
+
+
+def _get_coverage_and_read_counts(bamfile, bedfile=None):
+    """Return both coverage tables and, when supported, counts from one scan."""
     logger = logging.getLogger("robin.target")
     target_bed = _resolve_target_bed(bedfile)
+    if target_bed is not None:
+        try:
+            return scan_target_coverage(bamfile, target_bed)
+        except (UnsupportedCoverageInput, ValueError, OSError) as exc:
+            logger.debug("Interval coverage unavailable for %s: %s", bamfile, exc)
 
     try:
-        return _extract_covdfs(bamfile, target_bed, logger)
+        genome, targets = _extract_covdfs(bamfile, target_bed, logger)
+        return genome, targets, None
     except Exception as exc:
         if not (is_corrupt_alignment_error(exc) or is_samtools_tool_error(exc)):
             logger.error(f"Error in get_covdfs: {str(exc)}")
-            return None, None
+            return None, None, None
         logger.warning(
             "Coverage tools failed on %s (%s); recounting while skipping unreadable alignments",
             os.path.basename(bamfile),
             exc,
         )
         try:
-            return _extract_covdfs_skipping_corrupt(bamfile, target_bed, logger)
+            genome, targets = _extract_covdfs_skipping_corrupt(bamfile, target_bed, logger)
+            return genome, targets, None
         except Exception as retry_exc:
             logger.error(f"Error in get_covdfs: {str(retry_exc)}")
-            return None, None
+            return None, None, None
 
 
 def _resolve_target_bed(bedfile: Optional[str]) -> Optional[str]:
@@ -771,6 +884,68 @@ def _resolve_target_bed(bedfile: Optional[str]) -> Optional[str]:
         if os.path.exists(path):
             return path
     return None
+
+
+def _file_signature(path: str | Path) -> tuple:
+    path = Path(path).resolve()
+    stat = path.stat()
+    return str(path), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def _coverage_signature(bamfile: str, bedfile: str) -> Optional[str]:
+    """Identify the BAM, its index and panel used for staged primary counts."""
+    try:
+        bam_path = Path(bamfile)
+        candidates = (
+            Path(f"{bam_path}.bai"),
+            bam_path.with_suffix(".bai"),
+            Path(f"{bam_path}.csi"),
+            bam_path.with_suffix(".csi"),
+        )
+        indexes = [_file_signature(path) for path in candidates if path.is_file()]
+        if not indexes:
+            return None
+        return json.dumps([_file_signature(bamfile), _file_signature(bedfile), indexes])
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+def _latest_reads_from_csv(path: str) -> Optional[pd.DataFrame]:
+    """Recover the latest cumulative snapshot without loading the full history."""
+    columns = _TARGET_KEYS + ["reads", "timestamp"]
+    latest = None
+    frames = []
+    dtypes = None
+    for chunk in pd.read_csv(path, usecols=columns, chunksize=50_000):
+        if dtypes is None:
+            dtypes = chunk.dtypes
+        elif not chunk.dtypes.equals(dtypes):
+            # Legacy histories with heterogeneous inferred types must retain
+            # the original whole-file pandas parsing semantics.
+            frame = pd.read_csv(path, usecols=columns)
+            latest = frame["timestamp"].max()
+            frames = [frame.loc[frame["timestamp"] == latest, _TARGET_KEYS + ["reads"]]]
+            break
+        ts = chunk["timestamp"].max()
+        if pd.isna(ts):
+            continue
+        if latest is None or ts > latest:
+            latest = ts
+            frames.clear()
+        if ts == latest:
+            frames.append(chunk.loc[chunk["timestamp"] == latest, _TARGET_KEYS + ["reads"]].copy())
+    if not frames:
+        return None
+    return pd.concat(frames, ignore_index=True).rename(columns={"reads": "previous_reads"})
+
+
+def _write_target_coverage_tables(frame: pd.DataFrame, sample_dir: str) -> None:
+    """Serialize the identical target tables once and publish both paths."""
+    source = os.path.join(sample_dir, "bed_coverage_main.csv")
+    destination = os.path.join(sample_dir, "target_coverage.csv")
+    frame.to_csv(source, index=False)
+    if not os.path.exists(destination) or not os.path.samefile(source, destination):
+        shutil.copyfile(source, destination)
 
 
 def _extract_covdfs(bamfile: str, target_bed: Optional[str], logger: logging.Logger):
@@ -835,6 +1010,16 @@ def _merge_covered_bases(intervals: List[Tuple[int, int]]) -> int:
 def _extract_covdfs_skipping_corrupt(
     bamfile: str, target_bed: Optional[str], logger: logging.Logger
 ):
+    try:
+        return _recount_readable_coverage(bamfile, target_bed, logger, stream_spans=True)
+    except UnsupportedCoverageInput:
+        # Corrupt-record recovery historically accepts unsorted files too.
+        return _recount_readable_coverage(bamfile, target_bed, logger, stream_spans=False)
+
+
+def _recount_readable_coverage(
+    bamfile: str, target_bed: Optional[str], logger: logging.Logger, *, stream_spans: bool
+):
     """
     Recount genome and target coverage while skipping unreadable alignments.
 
@@ -856,7 +1041,8 @@ def _extract_covdfs_skipping_corrupt(
 
     with pysam.AlignmentFile(bamfile, "rb", check_sq=False) as bam:
         contig_reads: Dict[str, int] = {ref: 0 for ref in bam.references}
-        contig_spans: Dict[str, List[Tuple[int, int]]] = {ref: [] for ref in bam.references}
+        contig_spans: Dict[str, List[Tuple[int, int]]] = {} if stream_spans else {ref: [] for ref in bam.references}
+        union_state: Dict[str, Tuple[int, int, int, int]] = {}
         contig_aligned: Dict[str, int] = {ref: 0 for ref in bam.references}
         contig_length = {
             ref: int(bam.get_reference_length(ref) or 0) for ref in bam.references
@@ -876,7 +1062,22 @@ def _extract_covdfs_skipping_corrupt(
                 continue
             if ref in contig_reads:
                 contig_reads[ref] += 1
-                contig_spans[ref].append((ref_start, ref_end))
+                if stream_spans:
+                    previous = union_state.get(ref)
+                    if previous is None:
+                        union_state[ref] = (ref_start, ref_start, ref_end, 0)
+                    else:
+                        previous_start, start, end, total = previous
+                        if ref_start < previous_start:
+                            raise UnsupportedCoverageInput("Unsorted readable alignments")
+                        if ref_start <= end:
+                            end = max(end, ref_end)
+                        else:
+                            total += end - start
+                            start, end = ref_start, ref_end
+                        union_state[ref] = (ref_start, start, end, total)
+                else:
+                    contig_spans[ref].append((ref_start, ref_end))
                 contig_aligned[ref] += ref_end - ref_start
             for idx, start, end in regions_by_chrom.get(ref, ()):
                 overlap = min(ref_end, end) - max(ref_start, start)
@@ -886,13 +1087,18 @@ def _extract_covdfs_skipping_corrupt(
     genome_rows = []
     for ref in contig_reads:
         length = contig_length.get(ref, 0) or 0
+        if stream_spans:
+            _, start, end, total = union_state.get(ref, (0, 0, 0, 0))
+            covered = total + end - start
+        else:
+            covered = _merge_covered_bases(contig_spans[ref])
         genome_rows.append(
             {
                 "#rname": ref,
                 "startpos": 1,
                 "endpos": length or 1,
                 "numreads": contig_reads[ref],
-                "covbases": _merge_covered_bases(contig_spans[ref]),
+                "covbases": covered,
                 "meandepth": (contig_aligned[ref] / length) if length else 0.0,
             }
         )
@@ -1398,6 +1604,8 @@ class TargetAnalysis:
         file_path: str,
         metadata: Dict[str, Any],
         timestamp: Optional[float] = None,
+        *,
+        check_pending: bool = True,
     ) -> Tuple[TargetMetadata, bool]:
         """
         Fast per-file processing that saves results to staging area.
@@ -1445,7 +1653,8 @@ class TargetAnalysis:
             
             # Step 4: Extract coverage data (no loading of accumulated data)
             logger.info("Extracting coverage data...")
-            newcovdf, bedcovdf = get_covdfs(file_path, self.bedfile)
+            signature = _coverage_signature(file_path, self.bedfile)
+            newcovdf, bedcovdf, read_counts = _get_coverage_and_read_counts(file_path, self.bedfile)
             
             if newcovdf is None or bedcovdf is None:
                 raise RuntimeError("Failed to extract coverage data from BAM file")
@@ -1470,7 +1679,17 @@ class TargetAnalysis:
             
             # Save coverage data to staging
             newcovdf.to_parquet(coverage_staging, **_PARQUET_WRITE_KWARGS)
-            bedcovdf.to_parquet(bedcov_staging, **_PARQUET_WRITE_KWARGS)
+            staged_bedcov = bedcovdf
+            if (
+                read_counts is not None
+                and signature is not None
+                and signature == _coverage_signature(file_path, self.bedfile)
+                and bedcovdf[_TARGET_KEYS].equals(read_counts[_TARGET_KEYS])
+            ):
+                staged_bedcov = bedcovdf.assign(
+                    **{_STAGED_READS: read_counts["reads"], _STAGED_SIGNATURE: signature}
+                )
+            staged_bedcov.to_parquet(bedcov_staging, **_PARQUET_WRITE_KWARGS)
             
             # Save timestamp for coverage tracking
             current_timestamp = timestamp * 1000 if (self.simtime and timestamp) else time.time() * 1000
@@ -1495,12 +1714,15 @@ class TargetAnalysis:
             }
             
             # Step 7: Check if accumulation should run
-            pending_count = self._get_pending_count(sample_id)
-            should_accumulate = pending_count >= self.batch_size
+            pending_count = self._get_pending_count(sample_id) if check_pending else 0
+            should_accumulate = check_pending and pending_count >= self.batch_size
             
-            logger.info(
-                f"File staged successfully. Pending files: {pending_count}/{self.batch_size}"
-            )
+            if check_pending:
+                logger.info(
+                    f"File staged successfully. Pending files: {pending_count}/{self.batch_size}"
+                )
+            else:
+                logger.info("File staged successfully for batch accumulation")
             
             if should_accumulate:
                 logger.info(
@@ -1594,7 +1816,8 @@ class TargetAnalysis:
 
                 # Step 6: Extract coverage data using get_covdfs
                 logger.info("Extracting coverage data...")
-                newcovdf, bedcovdf = get_covdfs(file_path, self.bedfile)
+                signature = _coverage_signature(file_path, self.bedfile)
+                newcovdf, bedcovdf, new_read_counts_df = _get_coverage_and_read_counts(file_path, self.bedfile)
 
                 if newcovdf is None or bedcovdf is None:
                     raise RuntimeError("Failed to extract coverage data from BAM file")
@@ -1623,7 +1846,7 @@ class TargetAnalysis:
                 snp_targets_bed = _padded_bed_path(targets_bed, sample_output_dir)
                 
                 # Run bedtools intersection
-                run_bedtools(file_path, snp_targets_bed, tempbamfile.name)
+                run_bedtools(file_path, snp_targets_bed, tempbamfile.name, create_index=False)
 
                 # Check if target BAM has reads (first record only, not full count)
                 if _bam_has_any_alignment(tempbamfile.name):
@@ -1724,71 +1947,24 @@ class TargetAnalysis:
                     index=False,
                 )
 
-                # Calculate length and coverage for bed_coverage_main.csv (matching reference format)
-                bed_coverage_main_df = updated_bedcovdf.copy()
-                bed_coverage_main_df["length"] = (
-                    bed_coverage_main_df["endpos"]
-                    - bed_coverage_main_df["startpos"]
-                    + 1
-                )
-
-                bed_coverage_main_df["coverage"] = (
-                    bed_coverage_main_df["bases"] / bed_coverage_main_df["length"]
-                )
-
-                # Reorder columns to match reference format: chrom,startpos,endpos,name,length,coverage,bases
-                bed_coverage_main_df = bed_coverage_main_df[
-                    [
-                        "chrom",
-                        "startpos",
-                        "endpos",
-                        "name",
-                        "length",
-                        "coverage",
-                        "bases",
-                    ]
-                ]
-
-                bed_coverage_main_df.to_csv(
-                    os.path.join(sample_output_dir, "bed_coverage_main.csv"),
-                    index=False,
-                )
-
-                target_result.processing_steps.append("coverage_saved")
-
-                # Step 12: Calculate target coverage
                 target_coverage_df = updated_bedcovdf.copy()
                 target_coverage_df["length"] = (
                     target_coverage_df["endpos"] - target_coverage_df["startpos"] + 1
                 )
-
                 target_coverage_df["coverage"] = (
                     target_coverage_df["bases"] / target_coverage_df["length"]
                 )
-
-                # Reorder columns to match reference format: chrom,startpos,endpos,name,length,coverage,bases
                 target_coverage_df = target_coverage_df[
-                    [
-                        "chrom",
-                        "startpos",
-                        "endpos",
-                        "name",
-                        "length",
-                        "coverage",
-                        "bases",
-                    ]
+                    ["chrom", "startpos", "endpos", "name", "length", "coverage", "bases"]
                 ]
-
-                target_coverage_df.to_csv(
-                    os.path.join(sample_output_dir, "target_coverage.csv"),
-                    index=False,
-                )
-
+                _write_target_coverage_tables(target_coverage_df, sample_output_dir)
+                target_result.processing_steps.append("coverage_saved")
                 target_result.processing_steps.append("target_coverage_calculated")
 
                 # Step 13b: Create target coverage with timestamp and read counts (optimized)
                 logger.info("Calculating read counts per target...")
-                new_read_counts_df = get_read_counts_per_target(file_path, self.bedfile)
+                if new_read_counts_df is None or signature is None or signature != _coverage_signature(file_path, self.bedfile):
+                    new_read_counts_df = get_read_counts_per_target(file_path, self.bedfile)
                 
                 if not new_read_counts_df.empty:
                     # Use optimized approach: store latest cumulative reads in separate Parquet file for fast access
@@ -1808,14 +1984,7 @@ class TargetAnalysis:
                             # Fallback to CSV if cache doesn't exist
                             if os.path.exists(time_coverage_file):
                                 try:
-                                    # Only read last chunk for efficiency
-                                    existing_time_df = pd.read_csv(time_coverage_file)
-                                    if not existing_time_df.empty:
-                                        latest_timestamp = existing_time_df['timestamp'].max()
-                                        previous_cumulative_reads = existing_time_df[
-                                            existing_time_df['timestamp'] == latest_timestamp
-                                        ][['chrom', 'startpos', 'endpos', 'name', 'reads']].copy()
-                                        previous_cumulative_reads.rename(columns={'reads': 'previous_reads'}, inplace=True)
+                                    previous_cumulative_reads = _latest_reads_from_csv(time_coverage_file)
                                 except Exception as e2:
                                     logger.warning(f"Error loading existing target_coverage_time.csv: {e2}")
                     
@@ -2222,6 +2391,16 @@ class TargetAnalysis:
         return None
     
     def accumulate_staged_files(self, sample_id: str, force: bool = False) -> Dict[str, Any]:
+        """Serialize cumulative updates for a sample while staging can continue."""
+        logger = logging.getLogger("robin.target")
+        try:
+            with FileLock(self._get_lock_file(sample_id, "target_accumulation"), timeout=600.0):
+                return self._accumulate_staged_files(sample_id, force)
+        except TimeoutError as exc:
+            logger.error("Could not acquire target accumulation lock for %s: %s", sample_id, exc)
+            return {"status": "lock_timeout", "error": str(exc)}
+
+    def _accumulate_staged_files(self, sample_id: str, force: bool = False) -> Dict[str, Any]:
         """
         Batch accumulation of staged files with minimal lock hold time.
         Lock is held only to: (1) claim staging files, (2) load existing + merge, (3) write outputs + cleanup.
@@ -2297,54 +2476,47 @@ class TargetAnalysis:
                     len(batch_incomplete),
                     batch_counts,
                 )
-            cov_frames: List[pd.DataFrame] = []
-            bed_frames: List[pd.DataFrame] = []
+            genome_sum = StagedGroupSum(_GENOME_KEYS, _GENOME_VALUES)
+            target_sum = StagedGroupSum(_TARGET_KEYS, ["bases"])
+            read_sum = StagedGroupSum(_TARGET_KEYS, ["reads"])
             timestamps = []
             source_bam_paths = []
             loaded_files = 0
             for cov_file, bed_file, ts_file, source_bam_file in batch_sets:
                 try:
-                    cov_frames.append(
-                        pd.read_parquet(cov_file, **_PARQUET_READ_KWARGS)
-                    )
-                    bed_frames.append(
-                        pd.read_parquet(bed_file, **_PARQUET_READ_KWARGS)
-                    )
+                    cov_frame = pd.read_parquet(cov_file, **_PARQUET_READ_KWARGS)
+                    bed_frame = pd.read_parquet(bed_file, **_PARQUET_READ_KWARGS)
                     with open(ts_file, "r") as f:
-                        timestamps.append(float(f.read().strip()))
+                        timestamp = float(f.read().strip())
                     with open(source_bam_file, "r") as f:
-                        source_bam_paths.append(f.read().strip())
+                        bam_path = f.read().strip()
+                    genome_sum.add(cov_frame)
+                    target_sum.add(bed_frame)
+                    timestamps.append(timestamp)
+                    source_bam_paths.append(bam_path)
                     loaded_files += 1
+                    signature = _coverage_signature(bam_path, self.bedfile)
+                    if (
+                        signature is not None
+                        and _STAGED_READS in bed_frame
+                        and _STAGED_SIGNATURE in bed_frame
+                        and not bed_frame.empty
+                        and bed_frame[_STAGED_SIGNATURE].eq(signature).fillna(False).all()
+                        and bed_frame[_STAGED_READS].notna().all()
+                    ):
+                        read_counts = bed_frame[_TARGET_KEYS + [_STAGED_READS]].rename(
+                            columns={_STAGED_READS: "reads"}
+                        )
+                    else:
+                        read_counts = get_read_counts_per_target(bam_path, self.bedfile)
+                    if not read_counts.empty:
+                        read_sum.add(read_counts)
                 except Exception as e:
                     logger.warning(f"Error loading staging file {cov_file}: {e}")
-            if not cov_frames or not bed_frames:
-                batch_covdf = None
-                batch_bedcovdf = None
-            else:
-                batch_covdf = (
-                    pd.concat(cov_frames, ignore_index=True)
-                    .groupby(
-                        ["#rname", "startpos", "endpos"],
-                        as_index=False,
-                        sort=False,
-                    )
-                    .agg(
-                        {
-                            "numreads": "sum",
-                            "covbases": "sum",
-                            "meandepth": "sum",
-                        }
-                    )
-                )
-                batch_bedcovdf = (
-                    pd.concat(bed_frames, ignore_index=True)
-                    .groupby(
-                        ["chrom", "startpos", "endpos", "name"],
-                        as_index=False,
-                        sort=False,
-                    )
-                    .agg({"bases": "sum"})
-                )
+            batch_covdf = genome_sum.finish()
+            batch_bedcovdf = target_sum.finish()
+            batch_read_counts = read_sum.finish(sort=True)
+            del genome_sum, target_sum, read_sum
             if batch_covdf is None or batch_bedcovdf is None:
                 logger.error("No staging files could be loaded successfully")
                 if batch_dir and os.path.exists(batch_dir):
@@ -2409,20 +2581,7 @@ class TargetAnalysis:
             ]
             run_list = target_coverage_df[target_coverage_df["coverage"].ge(self.callthreshold)]
 
-            # --- No lock: BAM read counts and filtered BAMs ---
-            batch_read_counts = None
-            if source_bam_paths:
-                batch_read_counts_list = []
-                for bam_path in source_bam_paths:
-                    read_counts_df = get_read_counts_per_target(bam_path, self.bedfile)
-                    if not read_counts_df.empty:
-                        batch_read_counts_list.append(read_counts_df)
-                if batch_read_counts_list:
-                    batch_read_counts = pd.concat(batch_read_counts_list, ignore_index=True)
-                    batch_read_counts = batch_read_counts.groupby(
-                        ['chrom', 'startpos', 'endpos', 'name'], as_index=False
-                    ).agg({'reads': 'sum'})
-
+            # --- No lock: filtered BAMs ---
             if len(run_list) > 0:
                 logger.info("Processing filtered BAM files...")
                 try:
@@ -2434,7 +2593,7 @@ class TargetAnalysis:
                             logger.info(f"Using master BED file for target.bam: {targets_bed}")
                         else:
                             logger.info(f"Using original target panel BED file for target.bam: {targets_bed}")
-                        filtered_bams_dir = os.path.join(sample_output_dir, "_filtered_bams")
+                        filtered_bams_dir = os.path.join(sample_output_dir, "_filtered_bams", batch_id)
                         os.makedirs(filtered_bams_dir, exist_ok=True)
                         new_filtered_bams = []
                         bed_regions_cache = None
@@ -2451,21 +2610,28 @@ class TargetAnalysis:
                                 snp_targets_bed,
                                 filtered_bam_path,
                                 regions=bed_regions_cache,
+                                create_index=False,
                             )
                             if os.path.exists(filtered_bam_path):
                                 new_filtered_bams.append(filtered_bam_path)
                         if new_filtered_bams:
                             batch_timestamp = int(time.time() * 1000)
                             batch_merged_bam = os.path.join(sample_output_dir, f"batch_{batch_timestamp}.bam")
+                            target_bam_path = os.path.join(sample_output_dir, "target.bam")
+                            batch_build = os.path.join(filtered_bams_dir, "merged.bam")
                             if len(new_filtered_bams) > 1:
                                 merge_bams(
-                                    batch_merged_bam,
+                                    batch_build,
                                     *new_filtered_bams,
                                     threads=self.threads,
+                                    write_index=not os.path.exists(target_bam_path),
                                 )
                             else:
-                                shutil.copy2(new_filtered_bams[0], batch_merged_bam)
-                            index_bam(batch_merged_bam, threads=self.threads)
+                                os.replace(new_filtered_bams[0], batch_build)
+                            if os.path.exists(f"{batch_build}.bai"):
+                                _publish_indexed_bam(batch_build, batch_merged_bam)
+                            else:
+                                os.replace(batch_build, batch_merged_bam)
                             for filtered_bam in new_filtered_bams:
                                 try:
                                     if os.path.exists(filtered_bam):
@@ -2477,21 +2643,23 @@ class TargetAnalysis:
                             try:
                                 if not os.listdir(filtered_bams_dir):
                                     os.rmdir(filtered_bams_dir)
+                                    os.rmdir(os.path.dirname(filtered_bams_dir))
                             except OSError:
                                 pass
                             # Fold this batch into the running target.bam (peak merge: 2 files).
                             # On success the batch file is removed so finalize has nothing to N-way merge.
-                            target_bam_path = os.path.join(sample_output_dir, "target.bam")
                             target_lock = self._get_lock_file(sample_id, "target_bam")
                             try:
                                 with FileLock(target_lock, timeout=600.0):
-                                    fold_bam_into_target(
-                                        target_bam_path,
-                                        batch_merged_bam,
-                                        logger=logger,
-                                        threads=self.threads,
-                                    )
-                                _remove_bam_and_index(batch_merged_bam, logger)
+                                    if os.path.exists(batch_merged_bam):
+                                        fold_bam_into_target(
+                                            target_bam_path,
+                                            batch_merged_bam,
+                                            logger=logger,
+                                            threads=self.threads,
+                                            consume_incoming=True,
+                                        )
+                                        _remove_bam_and_index(batch_merged_bam, logger)
                                 logger.info(
                                     "Folded batch BAM into running target.bam and removed %s",
                                     os.path.basename(batch_merged_bam),
@@ -2518,22 +2686,7 @@ class TargetAnalysis:
                 updated_covdf.to_csv(
                     os.path.join(sample_output_dir, "coverage_main.csv"), index=False
                 )
-                bed_coverage_main_df = updated_bedcovdf.copy()
-                bed_coverage_main_df["length"] = (
-                    bed_coverage_main_df["endpos"] - bed_coverage_main_df["startpos"] + 1
-                )
-                bed_coverage_main_df["coverage"] = (
-                    bed_coverage_main_df["bases"] / bed_coverage_main_df["length"]
-                )
-                bed_coverage_main_df = bed_coverage_main_df[
-                    ["chrom", "startpos", "endpos", "name", "length", "coverage", "bases"]
-                ]
-                bed_coverage_main_df.to_csv(
-                    os.path.join(sample_output_dir, "bed_coverage_main.csv"), index=False
-                )
-                target_coverage_df.to_csv(
-                    os.path.join(sample_output_dir, "target_coverage.csv"), index=False
-                )
+                _write_target_coverage_tables(target_coverage_df, sample_output_dir)
                 if batch_read_counts is not None:
                     previous_cumulative_reads = None
                     if os.path.exists(latest_reads_cache):
@@ -2546,13 +2699,7 @@ class TargetAnalysis:
                             pass
                     if previous_cumulative_reads is None and os.path.exists(time_coverage_file):
                         try:
-                            existing_time_df = pd.read_csv(time_coverage_file)
-                            if not existing_time_df.empty:
-                                latest_ts = existing_time_df['timestamp'].max()
-                                previous_cumulative_reads = existing_time_df[
-                                    existing_time_df['timestamp'] == latest_ts
-                                ][['chrom', 'startpos', 'endpos', 'name', 'reads']].copy()
-                                previous_cumulative_reads.rename(columns={'reads': 'previous_reads'}, inplace=True)
+                            previous_cumulative_reads = _latest_reads_from_csv(time_coverage_file)
                         except Exception:
                             pass
                     target_coverage_with_reads = target_coverage_df.merge(
@@ -2803,7 +2950,7 @@ def process_multiple_files(bam_paths, metadata_list, work_dir, logger, reference
             try:
                 # Process file with staging
                 target_metadata, should_accumulate = target_analysis.process_file_with_staging(
-                    bam_path, metadata
+                    bam_path, metadata, check_pending=False
                 )
                 
                 if target_metadata.error_message:
@@ -3224,6 +3371,7 @@ def finalize_accumulation_for_sample(
                             batch_bam,
                             logger=logger,
                             threads=target_analysis.threads,
+                            consume_incoming=True,
                         )
                         _remove_bam_and_index(batch_bam, logger)
                         folded_count += 1
@@ -3358,6 +3506,89 @@ def target_bam_finalize_handler(job, work_dir: Optional[str] = None) -> None:
         logger.error(f"Error in target BAM finalization handler: {e}")
 
 
+def _bam_pair_signature(path: str) -> tuple:
+    index = f"{path}.bai"
+    return _file_signature(path), _file_signature(index) if os.path.isfile(index) else None
+
+
+def _is_sorted_indexed_bam(path: str) -> bool:
+    """Verify the order used by samtools sort and the existing index counts."""
+    try:
+        if os.stat(f"{path}.bai").st_mtime_ns < os.stat(path).st_mtime_ns:
+            return False
+        with pysam.AlignmentFile(path, "rb", threads=1) as bam:
+            if bam.header.get("HD", {}).get("SO") != "coordinate" or not bam.check_index():
+                return False
+            nref = bam.nreferences
+            mapped = [0] * nref
+            unmapped = [0] * nref
+            unplaced = 0
+            previous = (-1, -1, 0)
+            for read in bam.fetch(until_eof=True):
+                ref_id = read.reference_id
+                key = (nref if ref_id < 0 else ref_id, read.reference_start, int(read.is_reverse))
+                if key < previous or ref_id >= nref:
+                    return False
+                previous = key
+                if ref_id < 0:
+                    unplaced += 1
+                elif read.is_unmapped:
+                    unmapped[ref_id] += 1
+                else:
+                    mapped[ref_id] += 1
+            return (
+                unplaced == bam.nocoordinate
+                and [(stat.mapped, stat.unmapped) for stat in bam.get_index_statistics()]
+                == list(zip(mapped, unmapped))
+            )
+    except (OSError, ValueError):
+        return False
+
+
+def _prepare_sorted_bam(source: str, destination: str, threads: int, *, force: bool = False) -> None:
+    """Reuse a current snapshot or copy an already sorted BAM/BAI without encoding."""
+    logger = logging.getLogger("robin.target")
+    sample_dir = os.path.dirname(source)
+    lock_dir = os.path.join(sample_dir, "_locks")
+    os.makedirs(lock_dir, exist_ok=True)
+    marker = f"{destination}.source.json"
+    with FileLock(os.path.join(lock_dir, "target_bam.lock"), timeout=600.0):
+        source_signature = _bam_pair_signature(source)
+        if not force:
+            try:
+                expected = json.dumps([source_signature, _bam_pair_signature(destination)])
+                if os.path.isfile(f"{destination}.bai") and Path(marker).read_text() == expected:
+                    return
+            except OSError:
+                pass
+
+        with tempfile.TemporaryDirectory(dir=os.path.dirname(destination)) as directory:
+            temporary = os.path.join(directory, "sorted.bam")
+            if _is_sorted_indexed_bam(source):
+                shutil.copyfile(source, temporary)
+                shutil.copyfile(f"{source}.bai", f"{temporary}.bai")
+                logger.info("Copied already sorted and indexed BAM: %s", source)
+            else:
+                # samtools sort's memory limit is per thread, not per invocation.
+                memory_mb = max(16, 256 // (max(0, threads) + 1))
+                args = [_htslib_threads_arg(threads), "-m", f"{memory_mb}M", "-l", "1"]
+                try:
+                    pysam.sort(*args, "--write-index", "-o", f"{temporary}##idx##{temporary}.bai", source)
+                except pysam.SamtoolsError as exc:
+                    if "write-index" not in str(exc) or "unrecognized option" not in str(exc):
+                        raise
+                    pysam.sort(*args, "-o", temporary, source)
+                if not os.path.isfile(f"{temporary}.bai"):
+                    index_bam(temporary, threads=threads)
+            if _bam_pair_signature(source) != source_signature:
+                raise RuntimeError("Target BAM changed during snapshot preparation")
+            _publish_indexed_bam(temporary, destination)
+        try:
+            Path(marker).write_text(json.dumps([source_signature, _bam_pair_signature(destination)]))
+        except OSError as exc:
+            logger.debug("Unable to cache sorted BAM signature: %s", exc)
+
+
 def ensure_sorted_igv_bam(
     sample_dir: str, threads: Optional[int] = None, force_regenerate: bool = False
 ) -> str:
@@ -3420,9 +3651,8 @@ def ensure_sorted_igv_bam(
             return ""
 
         threads = resolve_bam_io_threads(threads)
-        logger.info(f"Sorting BAM for IGV: {in_bam} -> {out_bam} ({threads} threads)")
-        pysam.sort(_htslib_threads_arg(threads), "-o", out_bam, in_bam)
-        index_bam(out_bam, out_bai, threads=threads)
+        logger.info(f"Preparing BAM for IGV: {in_bam} -> {out_bam} ({threads} threads)")
+        _prepare_sorted_bam(in_bam, out_bam, threads, force=force_regenerate)
         logger.info(f"IGV BAM ready: {out_bam}")
         return out_bam
     except Exception as e:
@@ -3723,54 +3953,13 @@ def run_snp_analysis(
             logger.info(f"Sorting BAM: {target_bam} -> {sorted_bam}")
 
             try:
-                # Check if sorted BAM already exists and is valid
-                if os.path.exists(sorted_bam) and os.path.exists(sorted_bam + ".bai"):
-                    logger.info(f"Sorted BAM already exists: {sorted_bam}")
-                    # Verify the file is readable
-                    try:
-                        test_bam = pysam.AlignmentFile(sorted_bam, "rb")
-                        test_bam.close()
-                        logger.info("Sorted BAM file is valid and readable")
-                    except Exception as e:
-                        logger.warning(
-                            f"Existing sorted BAM appears corrupted, regenerating: {e}"
-                        )
-                        os.remove(sorted_bam)
-                        if os.path.exists(sorted_bam + ".bai"):
-                            os.remove(sorted_bam + ".bai")
-                        raise Exception("Corrupted BAM file")
-                else:
-                    logger.info("Creating new sorted BAM file...")
-
-                # Sort the BAM file
-                logger.info(f"Sorting BAM with {threads} threads...")
-                pysam.sort(_htslib_threads_arg(threads), "-o", sorted_bam, target_bam)
-
-                # Verify the sorted file was created
-                if not os.path.exists(sorted_bam):
-                    raise Exception(f"Sorted BAM file was not created: {sorted_bam}")
-
-                # Create index
-                logger.info("Creating BAM index...")
-                pysam.index(sorted_bam)
-
-                # Verify index was created
-                if not os.path.exists(sorted_bam + ".bai"):
-                    raise Exception(f"BAM index was not created: {sorted_bam}.bai")
-
-                # Final verification
+                _prepare_sorted_bam(target_bam, sorted_bam, threads, force=force_regenerate)
                 file_size = os.path.getsize(sorted_bam)
                 logger.info(
-                    f"BAM sorting completed successfully: {sorted_bam} ({file_size / (1024**2):.1f} MB)"
+                    f"BAM preparation completed successfully: {sorted_bam} ({file_size / (1024**2):.1f} MB)"
                 )
-
             except Exception as e:
-                logger.error(f"BAM sorting failed: {e}")
-                # Clean up any partial files
-                for file_path in [sorted_bam, sorted_bam + ".bai"]:
-                    if os.path.exists(file_path):
-                        os.remove(file_path)
-                        logger.info(f"Cleaned up partial file: {file_path}")
+                logger.error(f"BAM preparation failed: {e}")
                 return ""
 
             logger.info("STEP 5: Running Clair3 pipeline")
@@ -4141,7 +4330,7 @@ def run_snp_analysis(
                     f"{'/usr/local/bin/robin-clairs-to' if local_clairs_to else '/opt/bin/run_clairs_to'} "
                     f"--tumor_bam_fn {shlex.quote(str(container_bamfile))} "
                     f"--ref_fn {shlex.quote(str(container_reference))} "
-                    f"--threads {threads} "
+                    f"--threads {max(1, threads)} "
                     f"--remove_intermediate_dir "
                     f"--platform ont_r10_guppy_hac_5khz "
                     f"--output_dir {shlex.quote(str(region_output))} "

@@ -603,6 +603,10 @@ def styled_server_paged_table(
             rows=rows or [],
             row_key=row_key,
             pagination=pagination,
+            # NiceGUI 4 separates the pagination model from its controls.
+            # Keep the controls visible for server-side paged tables even
+            # when the pagination dictionary is updated later.
+            pagination_controls=True,
             **kwargs,
         )
         try:
@@ -611,7 +615,9 @@ def styled_server_paged_table(
             table.classes(f"table w-full {class_size} text-xs")
         opts = rows_per_page_options or [25, 50, 100, 250]
         opt_str = json.dumps(opts, separators=(",", ":"))
-        table.props(f'dense flat wrap-cells rows-per-page-options="{opt_str}"')
+        # Do not quote the list. NiceGUI 4 parses quoted values as strings;
+        # Quasar's QTable expects rows-per-page-options to be an array.
+        table.props(f"dense flat wrap-cells rows-per-page-options={opt_str}")
         _last_table_dark_sig: List[Optional[bool]] = [None]
 
         def _sync_table_theme(force: bool = False) -> None:

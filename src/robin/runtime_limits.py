@@ -43,13 +43,13 @@ def resolve_bam_io_threads(
     """Prefer an explicit value, then ROBIN_BAM_IO_THREADS, then the preset."""
     if explicit is not None:
         try:
-            return max(1, int(explicit))
+            return max(0, int(explicit))
         except (TypeError, ValueError):
             pass
     raw = os.environ.get("ROBIN_BAM_IO_THREADS", "").strip()
     if raw:
         try:
-            return max(1, int(raw))
+            return max(0, int(raw))
         except ValueError:
             pass
     return bam_io_threads_for_preset(
