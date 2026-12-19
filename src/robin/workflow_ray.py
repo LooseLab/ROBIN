@@ -4788,7 +4788,7 @@ class Coordinator:
         except Exception as e:
             return {"error": str(e)}
 
-    async def shutdown(self) -> bool:
+    async def shutdown(self, reconcile_fusion: bool = True) -> bool:
         """
         Gracefully shutdown the coordinator and all its actors.
 
@@ -4868,10 +4868,11 @@ class Coordinator:
                             pass
                     print("[SHUTDOWN] Processor actors shut down")
 
-            # Workers are stopped: reconcile gene calls from all stored evidence.
-            # Keep this separate from fusion finalization, which also touches SVs.
+            # Reconciliation is useful after a normal workflow completion, but it
+            # must not make Ctrl-C wait on file locks or a long-running Ray task.
+            # Interrupted shutdowns pass reconcile_fusion=False.
             work_dir = getattr(self, "work_dir", None)
-            if work_dir:
+            if reconcile_fusion and work_dir:
                 from pathlib import Path
 
                 @ray.remote
@@ -4887,7 +4888,24 @@ class Coordinator:
                     for path in Path(work_dir).glob(pattern)
                 }
                 for sample_id in sorted(sample_ids):
-                    await reconcile_fusion_sample.remote(str(work_dir), sample_id)
+                    print(f"[SHUTDOWN] Reconciling fusion gene calls for {sample_id}...")
+                    ref = reconcile_fusion_sample.remote(str(work_dir), sample_id)
+                    try:
+                        await asyncio.wait_for(ref, timeout=30.0)
+                    except asyncio.TimeoutError:
+                        print(
+                            f"[SHUTDOWN] Timed out reconciling fusion gene calls for {sample_id}; continuing"
+                        )
+                        try:
+                            ray.cancel(ref, force=True)
+                        except Exception:
+                            pass
+                    except Exception as e:
+                        print(
+                            f"[SHUTDOWN] Warning: Fusion reconciliation failed for {sample_id}: {e}"
+                        )
+
+                print("[SHUTDOWN] Fusion reconciliation complete")
 
             print("[SHUTDOWN] Coordinator shutdown complete")
             return True
@@ -6817,30 +6835,67 @@ async def run(
             "watch_mode": watch_mode,
         }
 
+    shutdown_started = False
+    shutdown_result = False
+    interrupted_shutdown = False
+
+    async def _shutdown_coordinator(reconcile_fusion: bool) -> bool:
+        """Run coordinator shutdown once; never queue a duplicate shutdown RPC."""
+        nonlocal shutdown_started, shutdown_result
+        if shutdown_started:
+            return shutdown_result
+
+        shutdown_started = True
+        try:
+            shutdown_result = bool(
+                await asyncio.wait_for(
+                    coord.shutdown.remote(reconcile_fusion=reconcile_fusion),
+                    timeout=120.0,
+                )
+            )
+        except asyncio.TimeoutError:
+            print("[SHUTDOWN] Coordinator shutdown timed out; forcing actor termination")
+            try:
+                ray.kill(coord)
+            except Exception:
+                pass
+        except Exception as e:
+            print(f"[SHUTDOWN] Warning: Error shutting down coordinator: {e}")
+        return shutdown_result
+
+    async def _cancel_background_tasks() -> None:
+        pending = [task for task in tasks if not task.done()]
+        for task in pending:
+            task.cancel()
+        for task in pending:
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+
     try:
         if tasks:
             await asyncio.gather(*tasks)
     except KeyboardInterrupt:
+        interrupted_shutdown = True
         print("\n[SHUTDOWN] Interrupted by user (Ctrl-C)")
         print("[SHUTDOWN] Initiating graceful shutdown...")
-        # Cancel all running tasks gracefully
+        # Cancel all running tasks gracefully. In particular, stop the GUI
+        # publisher before the coordinator is torn down.
         if tasks:
-            running_tasks = [t for t in tasks if not t.done()]
-            if running_tasks:
-                print(f"[SHUTDOWN] Cancelling {len(running_tasks)} running task(s)...")
-                for task in running_tasks:
-                    task.cancel()
-                    try:
-                        await task
-                    except asyncio.CancelledError:
-                        pass
+            running_count = sum(not task.done() for task in tasks)
+            if running_count:
+                print(f"[SHUTDOWN] Cancelling {running_count} running task(s)...")
+                await _cancel_background_tasks()
                 print("[SHUTDOWN] Tasks cancelled")
         # Signal coordinator to stop accepting new jobs and finalize
         try:
             print("[SHUTDOWN] Shutting down coordinator...")
-            await coord.shutdown.remote()
-        except Exception as e:
-            print(f"[SHUTDOWN] Warning: Error shutting down coordinator: {e}")
+            await _shutdown_coordinator(reconcile_fusion=False)
+        except Exception:
+            # _shutdown_coordinator is deliberately defensive; retain this guard
+            # so a second Ctrl-C cannot enter a second cleanup path.
+            pass
         # Kill all Ray actors gracefully
         try:
             ray.kill(coord)
@@ -6848,11 +6903,17 @@ async def run(
             pass
         print("[SHUTDOWN] Workflow stopped gracefully")
     finally:
-        # Always finalize target BAMs on exit (including normal completion)
-        try:
-            await coord.shutdown.remote()
-        except Exception:
-            pass
+        # Always perform cleanup on exit, but only submit the coordinator shutdown
+        # RPC once. Interrupted runs skip the non-essential fusion reconciliation
+        # because it can wait on a 300-second file lock.
+        if tasks:
+            await _cancel_background_tasks()
+        if not shutdown_started:
+            current_task = asyncio.current_task()
+            cancelled = bool(current_task and current_task.cancelling())
+            await _shutdown_coordinator(
+                reconcile_fusion=not interrupted_shutdown and not cancelled
+            )
         if watcher is not None:
             try:
                 print("[SHUTDOWN] Flushing file watcher...")
@@ -6863,7 +6924,9 @@ async def run(
         if observer is not None:
             print("[SHUTDOWN] Stopping file observer...")
             observer.stop()
-            observer.join()
+            observer.join(timeout=5.0)
+            if observer.is_alive():
+                print("[SHUTDOWN] Warning: File observer did not stop within 5 seconds")
             print("[SHUTDOWN] File observer stopped")
 
         # Clear global watch state
