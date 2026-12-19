@@ -109,6 +109,12 @@ tucan = [
     "omegaconf>=2.3.0",
     "pyyaml>=6.0",
 ]
+sturgeon_v2 = [
+    # Sturgeon v2 CNS classifier (de Ridder lab). Independent of the v1
+    # ``sturgeon`` extra. The cns-v2.5.zip weights download into
+    # ROBIN_RESOURCES_DIR (default ~/.robin/resources), not into this package.
+    "sturgeon-v2 @ git+https://github.com/deRidderLab/sturgeon-v2.git",
+]
 readfish = [
     "readfish[all]",
 ]

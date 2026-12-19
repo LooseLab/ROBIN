@@ -67,7 +67,7 @@ robin workflow /data/bams \
 - Install Lamprey **separately** (ROBIN does not vendor it), e.g. `pip install git+ssh://git@github.com/princessmaximacenter/lamprey.git`, plus `pip install 'robin[lamprey]'`.
 - Acknowledge the research terms before first model download: `export ROBIN_LAMPREY_RESEARCH_ACK=1`.
 - On first run, ROBIN downloads the HuggingFace model (`tachterberg/Lamprey`, ~7 GiB) into `~/.cache/robin/lamprey/` (override with `ROBIN_LAMPREY_MODEL_PATH` / `ROBIN_LAMPREY_CACHE_DIR`).
-- ROBIN Lamprey support is **hg38 only**. Confidence tiers match Sturgeon (high ≥95%, medium ≥80%).
+- ROBIN Lamprey support is **hg38 only**. Confidence tiers match Sturgeon (high ≥0.95, medium ≥0.80).
 
 ## Related
 

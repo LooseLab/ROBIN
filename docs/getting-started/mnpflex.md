@@ -1,6 +1,6 @@
 # MNP-Flex setup
 
-ROBIN can run **MNP-Flex** locally via Docker or submit methylation data to the
+ROBIN can run **MNP-Flex** inside the combined ROBIN image, via Docker, or submit methylation data to the
 **Epignostix API**, then display classification, quality-control, and MGMT
 results in the web interface.
 
@@ -9,7 +9,7 @@ results in the web interface.
 You need:
 
 - A ROBIN workflow that produces the per-sample methylation parquet file.
-- Either a loaded MNP-Flex Docker image **or** Epignostix API credentials.
+- The combined ROBIN/MNP-Flex image, a loaded MNP-Flex Docker image, or Epignostix API credentials.
 - For the API path: network access from the machine running ROBIN to Epignostix.
 
 For Docker, confirm that running MNP-Flex locally is permitted by your local
@@ -18,9 +18,87 @@ sample-derived methylation data to an external service is permitted.
 
 !!! warning "Wait for sufficient sequencing data"
 
-    MNP-Flex is recommended only after at least **12 hours of sequencing data**
+    For the existing end-of-run/manual workflow, MNP-Flex is recommended only after at least **12 hours of sequencing data**
     have been generated for the sample. Running it earlier may provide less
     reliable or less representative results.
+
+## Live classification during sequencing
+
+Add `mnpflex` to the `workflow` list in your workflow TOML, alongside the other
+classifiers. For example:
+
+```toml
+workflow = "mgmt,cnv,target,fusion,sturgeon,nanodx,mnpflex"
+```
+
+Live runs support two execution modes:
+
+- `MNPFLEX_BACKEND=local`: use the bundled `robin-mnpflex` executable in the
+  combined ROBIN image (including Singularity/Apptainer).
+- `MNPFLEX_BACKEND=docker`: run ROBIN natively and launch the standalone
+  MNP-Flex image through the host Docker daemon. Docker must be running.
+
+Both modes use the same scheduling, cumulative input and four-level history.
+API runs remain manual; the live workflow never uploads methylation data.
+Reinstall this checkout for native ROBIN, or rebuild the combined image/SIF.
+
+For native ROBIN on Apple Silicon with the supplied AMD64 MNP-Flex 1.1.0 image:
+
+```bash
+export MNPFLEX_BACKEND=docker
+export MNPFLEX_DOCKER_IMAGE=mnpflex:1.1.0
+export MNPFLEX_DOCKER_EXTRA_ARGS="--platform linux/amd64"
+export MNPFLEX_DOCKER_TECHNOLOGY=nanopore
+export MNPFLEX_DOCKER_MODE=standard
+export MNPFLEX_DOCKER_THRESHOLD=none
+export MNPFLEX_DOCKER_IMPUTE=true
+export MNPFLEX_DOCKER_JSON=true
+```
+
+Keep `mnpflex` in the workflow TOML. Only MNP-Flex runs under emulation;
+ROBIN and Ray run natively. MNP-Flex inference still needs runtime validation
+on the target machine.
+
+ROBIN automatically adds bed conversion and schedules MNP-Flex on the
+classification queue after methylation updates, without needing the GUI open.
+It uses a locked snapshot of the cumulative sample parquet, so sequencing and
+bed conversion can continue while classification runs. Updates are batched
+like the other classifiers (up to 20 updates, normally 2 seconds idle / 30
+seconds busy), with one running and one coalesced pending job per sample.
+Manual and workflow runs share an output lock.
+
+This is repeated classification of accumulating data; each native invocation
+still loads the MNP-Flex runtime and produces its reports. The actual update
+rate depends on runtime and queue load, rather than a guaranteed fixed interval.
+Early low-coverage predictions are provisional; enabling live scheduling does
+not validate early diagnostic performance.
+
+Latest results use the existing `mnpflex_results_<sample_id>/bundle_summary.json`
+and plots, so the MNP-Flex panel and PDF report continue to work. The panel
+refreshes every 30 seconds. A `mnpflex_scores.csv` history is written in the
+sample folder: timestamps are Unix milliseconds and scores remain decimals
+from MNP-Flex. The persistent `mnpflex_history.jsonl` file additionally records
+the native subclass, class, family and superfamily labels and scores, classifier
+identity, backend, QC and run mode for each successful manual or live classification.
+
+The MNP-Flex panel uses the standard classifier layout for each of its four
+levels: a current ranking above a time-series plot, with percentage axes,
+a green leading curve and dashed alternatives. The subclass ranking shows the
+latest top ten scores. Stored scores remain decimals; only the display is scaled.
+History uses classification completion time. Subclass curves include available
+calibrated scores for the latest top five entries and historical leaders. At the
+other three levels, only the native leading prediction score is available:
+other labels are left as gaps, not filled with zero or inferred by summing
+subclass scores. Label changes get separate series. Missing/sparse results are
+retained without inventing scores. History survives restarts; existing summaries
+without a history file still display normally and start tracking on the next run.
+
+`mnpflex_workflow.json` records the latest workflow status. The
+old GUI idle-triggered automatic run is suppressed for workflow-managed samples.
+
+A timed-out local run terminates its native process group before releasing the
+run lock. Its temporary inputs are removed. A failed inference leaves the
+previous successful summary and score history available.
 
 ## Choose a backend
 
@@ -29,12 +107,25 @@ ROBIN**, before starting `robin workflow`:
 
 | Backend | Required settings |
 |---------|-------------------|
+| `local` | Combined image (or `MNPFLEX_LOCAL_BINARY` pointing to a compatible launcher) |
 | `docker` | `MNPFLEX_DOCKER_IMAGE` |
 | `api` | `MNPFLEX_USERNAME`, `MNPFLEX_PASSWORD` |
 | `disabled` | Hide analysis runs (BED generation remains available) |
 
 If `MNPFLEX_BACKEND` is not set, ROBIN keeps legacy behaviour: API credentials
 alone enable the Epignostix backend.
+
+### Bundled local runtime
+
+The combined image defaults to `MNPFLEX_BACKEND=local` and runs MNP-Flex 1.1.0
+as an internal process with its own R dependencies. No Docker socket or nested
+container is needed. It is designed to use the same path under Singularity or
+Apptainer; Linux runtime validation is still required. Build and verification
+instructions are in `containers/robin/README.with-mnpflex.md` in the repository.
+
+Local mode uses the existing `MNPFLEX_DOCKER_*` input, timeout and classifier CLI
+settings; Docker runtime flags (`MNPFLEX_DOCKER_EXTRA_ARGS`) do not apply.
+Override the executable with `MNPFLEX_LOCAL_BINARY` if needed.
 
 ### Local Docker
 
