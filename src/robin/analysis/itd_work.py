@@ -212,6 +212,23 @@ def gene_symbol_from_panel_name(name: str) -> str:
     return token.split("_", 1)[0].strip()
 
 
+def gene_symbols_from_panel_name(name: str) -> list[str]:
+    """Return every gene symbol in a panel name.
+
+    ``CDK4,MIR6759,TSPAN31`` yields each symbol. ``FLT3_NM_004119`` yields ``FLT3``.
+    """
+    symbols: list[str] = []
+    seen: set[str] = set()
+    for part in str(name).split(","):
+        symbol = gene_symbol_from_panel_name(part)
+        key = symbol.casefold()
+        if not symbol or key in seen:
+            continue
+        seen.add(key)
+        symbols.append(symbol)
+    return symbols
+
+
 def _mean_coverage_by_gene_from_target_df(df: pd.DataFrame) -> Dict[str, float]:
     """Mean depth per gene symbol from ``target_coverage.csv`` rows."""
     if df.empty or "name" not in df.columns:
@@ -225,10 +242,11 @@ def _mean_coverage_by_gene_from_target_df(df: pd.DataFrame) -> Dict[str, float]:
             return {}
     out: Dict[str, list[float]] = defaultdict(list)
     for row in work.itertuples(index=False):
-        gene = gene_symbol_from_panel_name(str(row.name)).upper()
         cov = getattr(row, "coverage", None)
-        if gene and cov is not None and pd.notna(cov) and float(cov) > 0:
-            out[gene].append(float(cov))
+        if cov is None or pd.isna(cov) or float(cov) <= 0:
+            continue
+        for gene in gene_symbols_from_panel_name(str(row.name)):
+            out[gene.upper()].append(float(cov))
     return {gene: float(sum(vals) / len(vals)) for gene, vals in out.items()}
 
 

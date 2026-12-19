@@ -1,4 +1,4 @@
-"""MNP-Flex integration configuration (API vs local Docker)."""
+"""MNP-Flex integration configuration (API, Docker, or bundled local runtime)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import shlex
 from dataclasses import dataclass
 from typing import List, Literal, Optional
 
-MNPFlexBackend = Literal["docker", "api", "disabled"]
+MNPFlexBackend = Literal["docker", "local", "api", "disabled"]
 MNPFlexDockerInput = Literal["full", "subset"]
 
 
@@ -35,8 +35,10 @@ class MNPFlexConfig:
     client_secret: str
     scope: str
 
+    local_binary: str = "robin-mnpflex"
+
     def is_enabled(self) -> bool:
-        return self.backend in ("docker", "api")
+        return self.backend in ("docker", "local", "api")
 
     def docker_cli_options(self) -> List[tuple[str, str]]:
         """Container flags after the image name (1.1+ / preview CLI)."""
@@ -63,6 +65,8 @@ class MNPFlexConfig:
         }
 
     def describe_backend(self) -> str:
+        if self.backend == "local":
+            return f"Local ({self.local_binary})"
         if self.backend == "docker":
             parts = [self.docker_image or "image not set"]
             if self.docker_mode:
@@ -78,7 +82,7 @@ class MNPFlexConfig:
         return "disabled"
 
     def validation_error(self) -> Optional[str]:
-        if self.backend == "disabled":
+        if self.backend in ("disabled", "local"):
             return None
         if self.backend == "docker":
             if not (self.docker_image or "").strip():
@@ -99,12 +103,12 @@ class MNPFlexConfig:
 
 def _resolve_backend(raw: str) -> MNPFlexBackend:
     value = (raw or "").strip().lower()
-    if value in ("docker", "api", "disabled"):
+    if value in ("docker", "local", "api", "disabled"):
         return value  # type: ignore[return-value]
     if value in ("", "none", "off"):
         return "disabled"
     raise ValueError(
-        f"Invalid MNPFLEX_BACKEND={raw!r}. Expected docker, api, or disabled."
+        f"Invalid MNPFLEX_BACKEND={raw!r}. Expected docker, local, api, or disabled."
     )
 
 
@@ -191,11 +195,11 @@ def load_mnpflex_config() -> MNPFlexConfig:
     except ValueError:
         docker_timeout_s = 3600
 
-    extended = _uses_extended_docker_cli(docker_image)
+    extended = backend == "local" or _uses_extended_docker_cli(docker_image)
     if extended:
         technology = _env_or_default(
             "MNPFLEX_DOCKER_TECHNOLOGY",
-            _default_docker_technology(docker_image),
+            "nanopore" if backend == "local" else _default_docker_technology(docker_image),
         )
         impute = _env_or_default("MNPFLEX_DOCKER_IMPUTE", "true")
         json_report = _env_or_default("MNPFLEX_DOCKER_JSON", "true")
@@ -216,6 +220,7 @@ def load_mnpflex_config() -> MNPFlexConfig:
         columns = None
 
     return MNPFlexConfig(
+        local_binary=_optional_env("MNPFLEX_LOCAL_BINARY") or "robin-mnpflex",
         backend=backend,
         docker_image=docker_image,
         docker_timeout_s=docker_timeout_s,

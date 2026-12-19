@@ -585,27 +585,13 @@ def _setup_file_paths(target_panel: str) -> Tuple[str, str]:
 
         resources_dir = os.path.dirname(resources.__file__)
 
-        # Look for BED files in robin resources first
-        if target_panel == "rCNS2":
-            rCNS2_path = os.path.join(resources_dir, "rCNS2_panel_name_uniq.bed")
-            if os.path.exists(rCNS2_path):
-                gene_bed = rCNS2_path
-            else:
-                gene_bed = "rCNS2_panel_name_uniq.bed"
-        elif target_panel == "AML":
-            a_ml_path = os.path.join(resources_dir, "AML_panel_name_uniq.bed")
-            if os.path.exists(a_ml_path):
-                gene_bed = a_ml_path
-            else:
-                gene_bed = "AML_panel_name_uniq.bed"
+        from robin.utils.sequencing_files import resolve_panel_bed_path
+
+        found_panel = resolve_panel_bed_path(target_panel)
+        if found_panel is not None:
+            gene_bed = str(found_panel)
         else:
-            # Check for custom panel
-            custom_panel_path = os.path.join(resources_dir, f"{target_panel}_panel_name_uniq.bed")
-            if os.path.exists(custom_panel_path):
-                gene_bed = custom_panel_path
-            else:
-                # Custom panel not found - use placeholder but don't change target_panel
-                gene_bed = f"{target_panel}_panel_name_uniq.bed"
+            gene_bed = f"{target_panel}_panel_name_uniq.bed"
 
         # Look for all genes BED file
         all_genes_path = os.path.join(resources_dir, "all_genes2.bed")

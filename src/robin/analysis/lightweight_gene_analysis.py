@@ -44,7 +44,7 @@ Example Usage
     # Initialize analysis
     analysis = LightweightGeneAnalysis(
         work_dir="output/",
-        clinvar_path="resources/clinvar.vcf.gz"
+        clinvar_path="~/.robin/resources/clinvar/clinvar.vcf.gz"
     )
 
     # Analyze specific genes
@@ -1657,12 +1657,9 @@ def lightweight_gene_analysis_handler(job, work_dir: Optional[str] = None) -> No
 
         # Use default ClinVar path if not specified
         if not clinvar_path:
-            clinvar_path = os.path.join(
-                os.path.dirname(os.path.abspath(__file__)),
-                "..",
-                "resources",
-                "clinvar.vcf.gz",
-            )
+            from robin.utils.clinvar_manager import get_resources_dir
+
+            clinvar_path = str(get_resources_dir() / "clinvar.vcf.gz")
 
         print(f" ClinVar path: {clinvar_path}")
 

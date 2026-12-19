@@ -21,6 +21,7 @@ import time
 import json
 import subprocess
 import shutil
+import shlex
 import glob
 import fcntl
 import uuid
@@ -58,19 +59,38 @@ except ImportError:
 # BAM flag: supplementary (0x800) | secondary (0x100) — alignments to skip for "primary-only" logic
 _BAM_NON_PRIMARY_MASK = 0x800 | 0x100
 
-# Pinned ClairS-To image used for SNP/INDEL calling (hkubal/clairs-to).
-CLAIRS_TO_IMAGE = "hkubal/clairs-to:v0.4.4"
+# Pinned ClairS-To image used for SNP/INDEL calling (hkubal/clairs-to). Allow
+# an explicit override for validation of a newer upstream image without
+# changing the default production pin.
+CLAIRS_TO_IMAGE = os.environ.get(
+    "ROBIN_CLAIRS_TO_IMAGE", "hkubal/clairs-to:v0.4.4"
+)
 
 # Fast Parquet I/O (matches fusion_work / accumulation pipelines)
 _PARQUET_WRITE_KWARGS = {"index": False, "engine": "pyarrow", "compression": "snappy"}
 _PARQUET_READ_KWARGS = {"engine": "pyarrow"}
 
 
+_LOCAL_CLAIRS_TO_MODES = {"local", "bundled", "embedded"}
+
+
+def clairs_to_mode_is_local() -> bool:
+    """True when ClairS-To runs in-process instead of in a companion container."""
+    mode = os.environ.get("ROBIN_CLAIRS_TO_MODE", "docker").strip().lower()
+    return mode in _LOCAL_CLAIRS_TO_MODES
+
+
 def is_docker_available_for_snp_analysis() -> tuple[bool, str]:
     """
-    Check if Docker is available for SNP analysis (Clair3 pipeline).
-    Returns (True, "") if Docker is ready, (False, "error message") otherwise.
+    Check if the SNP caller runtime is available.
+
+    ``ROBIN_CLAIRS_TO_MODE=local`` (also ``bundled`` or ``embedded``) uses the
+    in-process ClairS-To environment and does not need a Docker daemon.
+    Otherwise the Docker package and daemon must be reachable.
+    Returns (True, "") if ready, (False, "error message") otherwise.
     """
+    if clairs_to_mode_is_local():
+        return True, ""
     if docker is None:
         return False, "Docker Python package is not installed. Install it with: pip install docker"
     try:
@@ -111,10 +131,9 @@ def _resolve_clinvar_db_for_snpsift(logger: logging.Logger) -> Optional[str]:
     If the index is missing, try to generate it in place.
     """
     try:
-        # Use an alias to avoid shadowing module-level `resources`.
-        from robin import resources as robin_resources
+        from robin.utils.clinvar_manager import get_resources_dir
 
-        resources_dir = Path(os.path.dirname(os.path.abspath(robin_resources.__file__)))
+        resources_dir = get_resources_dir()
         clinvar_gz = resources_dir / "clinvar.vcf.gz"
         clinvar_tbi = resources_dir / "clinvar.vcf.gz.tbi"
 
@@ -473,6 +492,51 @@ def _load_bed_regions(bedfile: str) -> List[Tuple[str, int, int]]:
                 end = int(parts[2])
                 regions.append((chrom, start, end))
     return regions
+
+
+CLAIRS_REGION_PADDING_BP = 5_000
+
+
+def _padded_bed_path(
+    bedfile: str,
+    output_dir: str,
+    padding_bp: int = CLAIRS_REGION_PADDING_BP,
+) -> str:
+    """Create a merged, padded BED for SNP/INDEL read extraction and ClairS."""
+    source = Path(bedfile)
+    padded_path = Path(output_dir) / "clairs_targets_padded_5kb.bed"
+    padded_path.parent.mkdir(parents=True, exist_ok=True)
+
+    intervals: List[Tuple[str, int, int]] = []
+    with source.open("r", encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) < 3:
+                continue
+            try:
+                start = max(0, int(parts[1]) - padding_bp)
+                end = int(parts[2]) + padding_bp
+            except (TypeError, ValueError):
+                continue
+            if end > start:
+                intervals.append((parts[0], start, end))
+
+    intervals.sort(key=lambda item: (item[0], item[1], item[2]))
+    merged: List[Tuple[str, int, int]] = []
+    for chrom, start, end in intervals:
+        if merged and merged[-1][0] == chrom and start <= merged[-1][2]:
+            prev_chrom, prev_start, prev_end = merged[-1]
+            merged[-1] = (prev_chrom, prev_start, max(prev_end, end))
+        else:
+            merged.append((chrom, start, end))
+
+    with padded_path.open("w", encoding="utf-8") as handle:
+        for chrom, start, end in merged:
+            handle.write(f"{chrom}\t{start}\t{end}\n")
+    return str(padded_path)
 
 
 def run_bedtools(bamfile, bedfile, tempbamfile, regions: Optional[List[Tuple[str, int, int]]] = None):
@@ -1151,9 +1215,19 @@ class TargetAnalysis:
         return None
 
     def _find_target_bed(self, target_panel: str) -> str:
-        """Find the target BED file from robin resources based on panel type"""
+        """Find the target BED file from the external panels folder or robin resources."""
         logger = logging.getLogger("robin.target")
-        
+
+        try:
+            from robin.utils.sequencing_files import resolve_panel_bed_path
+
+            found = resolve_panel_bed_path(target_panel)
+            if found is not None:
+                logger.info(f"Found {target_panel} BED file: {found}")
+                return str(found)
+        except Exception:
+            pass
+
         # Determine the correct BED file name based on panel type
         bed_filename = None
         if target_panel == "rCNS2":
@@ -1542,13 +1616,14 @@ class TargetAnalysis:
                     dir=sample_output_dir, suffix=".bam"
                 )
 
-                # Prefer master BED file if available, otherwise use original target panel BED
+                # Prefer master BED file if available, otherwise use original target panel BED.
                 # Master BED includes target panel + CNV + fusion + master BED breakpoints
                 sample_id = metadata.get("sample_id", "unknown")
                 targets_bed = self._get_master_bed_path(sample_id) or self.bedfile
+                snp_targets_bed = _padded_bed_path(targets_bed, sample_output_dir)
                 
                 # Run bedtools intersection
-                run_bedtools(file_path, targets_bed, tempbamfile.name)
+                run_bedtools(file_path, snp_targets_bed, tempbamfile.name)
 
                 # Check if target BAM has reads (first record only, not full count)
                 if _bam_has_any_alignment(tempbamfile.name):
@@ -2354,6 +2429,7 @@ class TargetAnalysis:
                     original_bam_files = list(set(source_bam_paths))
                     if original_bam_files:
                         targets_bed = self._get_master_bed_path(sample_id) or self.bedfile
+                        snp_targets_bed = _padded_bed_path(targets_bed, sample_output_dir)
                         if targets_bed != self.bedfile:
                             logger.info(f"Using master BED file for target.bam: {targets_bed}")
                         else:
@@ -2363,14 +2439,19 @@ class TargetAnalysis:
                         new_filtered_bams = []
                         bed_regions_cache = None
                         try:
-                            bed_regions_cache = _load_bed_regions(targets_bed)
+                            bed_regions_cache = _load_bed_regions(snp_targets_bed)
                         except Exception as e:
                             logger.warning(f"Could not preload BED regions from {targets_bed}: {e}")
                         for i, source_bam in enumerate(original_bam_files):
                             filtered_bam_name = f"filtered_{i:06d}_{os.path.basename(source_bam)}"
                             filtered_bam_path = os.path.join(filtered_bams_dir, filtered_bam_name)
                             logger.info(f"Filtering BAM {i+1}/{len(original_bam_files)}: {os.path.basename(source_bam)}")
-                            run_bedtools(source_bam, targets_bed, filtered_bam_path, regions=bed_regions_cache)
+                            run_bedtools(
+                                source_bam,
+                                snp_targets_bed,
+                                filtered_bam_path,
+                                regions=bed_regions_cache,
+                            )
                             if os.path.exists(filtered_bam_path):
                                 new_filtered_bams.append(filtered_bam_path)
                         if new_filtered_bams:
@@ -3519,7 +3600,7 @@ def run_snp_analysis(
         output_indel_vcf = os.path.join(clair_dir, "output_indel_done.vcf.gz")
 
         def resolve_full_targets_bed() -> str:
-            # 1) Prefer target panel BED from resources when panel is known.
+            # 1) Prefer target panel BED from the external folder or resources.
             if target_panel:
                 if target_panel == "rCNS2":
                     bed_filename = "rCNS2_panel_name_uniq.bed"
@@ -3529,6 +3610,14 @@ def run_snp_analysis(
                     bed_filename = f"{target_panel}_panel_name_uniq.bed"
 
                 panel_paths = []
+                try:
+                    from robin.utils.sequencing_files import resolve_panel_bed_path
+
+                    found = resolve_panel_bed_path(target_panel)
+                    if found is not None:
+                        panel_paths.append(str(found))
+                except Exception:
+                    pass
                 if resources is not None:
                     try:
                         panel_paths.append(
@@ -3565,6 +3654,8 @@ def run_snp_analysis(
         logger.info(f"  Sample directory: {sample_dir}")
         logger.info(f"  Target BAM path: {target_bam}")
         targets_bed = resolve_full_targets_bed()
+        if not annotation_only:
+            targets_bed = _padded_bed_path(targets_bed, clair_dir)
         logger.info(f"  Threshold BED path: {threshold_targets_bed}")
         logger.info(f"  Targets BED path selected for ClairS: {targets_bed}")
         logger.info(f"  Reference path: {reference}")
@@ -3685,44 +3776,60 @@ def run_snp_analysis(
             logger.info("STEP 5: Running Clair3 pipeline")
             logger.info("Running Clair3 pipeline...")
 
+            local_clairs_to = clairs_to_mode_is_local()
+
             # Run Clair3 pipeline using Docker
             logger.info("CHECKING DOCKER AVAILABILITY")
-            if docker is None:
+            if local_clairs_to:
+                from robin.utils.clairs_to_local import LocalClairsClient
+
+                client = LocalClairsClient()
+                logger.info("Using bundled ClairS-To environment")
+            elif docker is None:
                 logger.error("Docker module not available. Cannot run Clair3 pipeline.")
                 return ""
             else:
                 logger.info("Docker module is available")
 
-            client = docker.from_env()
+            if not local_clairs_to:
+                client = docker.from_env()
 
-            # Test Docker connectivity
-            try:
-                client.ping()
-                logger.info("Docker daemon is accessible")
-            except Exception as docker_error:
-                logger.error(f"Docker daemon not accessible: {docker_error}")
-                return ""
+            # Test Docker connectivity when using the companion-container mode.
+            if not local_clairs_to:
+                try:
+                    client.ping()
+                    logger.info("Docker daemon is accessible")
+                except Exception as docker_error:
+                    logger.error(f"Docker daemon not accessible: {docker_error}")
+                    return ""
 
             # Define container-specific paths using the original working pattern
-            container_bamfile = f"/data/output/{os.path.basename(sorted_bam)}"  # BAM goes to output directory
-            container_bedfile = f"/data/bed/{os.path.basename(targets_bed)}"  # BED goes to bed directory
-            container_reference = f"/data/reference/{os.path.basename(reference)}"  # Reference goes to reference directory
-            container_output = "/data/output"
+            if local_clairs_to:
+                container_bamfile = sorted_bam
+                container_bedfile = targets_bed
+                container_reference = reference
+                container_output = str(clair_dir)
+            else:
+                container_bamfile = f"/data/output/{os.path.basename(sorted_bam)}"
+                container_bedfile = f"/data/bed/{os.path.basename(targets_bed)}"
+                container_reference = f"/data/reference/{os.path.basename(reference)}"
+                container_output = "/data/output"
 
-            # Check if ClairS-To image exists
-            try:
-                client.images.get(CLAIRS_TO_IMAGE)
-                logger.info("ClairS-To image found: %s", CLAIRS_TO_IMAGE)
-            except Exception:
-                logger.warning(
-                    "ClairS-To image not found, attempting to pull: %s", CLAIRS_TO_IMAGE
-                )
+            if not local_clairs_to:
+                # Check if ClairS-To image exists
                 try:
-                    client.images.pull(CLAIRS_TO_IMAGE)
-                    logger.info("ClairS-To image pulled successfully: %s", CLAIRS_TO_IMAGE)
-                except Exception as pull_error:
-                    logger.error(f"Failed to pull ClairS-To image: {pull_error}")
-                    return ""
+                    client.images.get(CLAIRS_TO_IMAGE)
+                    logger.info("ClairS-To image found: %s", CLAIRS_TO_IMAGE)
+                except Exception:
+                    logger.warning(
+                        "ClairS-To image not found, attempting to pull: %s", CLAIRS_TO_IMAGE
+                    )
+                    try:
+                        client.images.pull(CLAIRS_TO_IMAGE)
+                        logger.info("ClairS-To image pulled successfully: %s", CLAIRS_TO_IMAGE)
+                    except Exception as pull_error:
+                        logger.error(f"Failed to pull ClairS-To image: {pull_error}")
+                        return ""
 
             # Clean up old debugging - no longer needed with the fixed approach
 
@@ -3776,7 +3883,7 @@ def run_snp_analysis(
             logger.info("All input files verified in their directories")
 
             host_config = client.api.create_host_config(binds=volume_bindings)
-            clair3_user = docker_host_user_spec()
+            clair3_user = None if local_clairs_to else docker_host_user_spec()
             if os.environ.get("ROBIN_DOCKER_CLAIR3_AS_ROOT", "").strip().lower() in (
                 "1",
                 "true",
@@ -3794,16 +3901,17 @@ def run_snp_analysis(
             # owned by the archive UID, derive a local world-readable image instead
             # of running as root (which would reintroduce root-owned bind mounts).
             runtime_image = CLAIRS_TO_IMAGE
-            try:
-                runtime_image = ensure_readable_clairs_to_image(
-                    client, CLAIRS_TO_IMAGE, user=clair3_user
-                )
-                assert_clairs_to_resources_readable(
-                    client, runtime_image, user=clair3_user
-                )
-            except ClairsToImageError as image_error:
-                logger.error("%s", image_error)
-                return ""
+            if not local_clairs_to:
+                try:
+                    runtime_image = ensure_readable_clairs_to_image(
+                        client, CLAIRS_TO_IMAGE, user=clair3_user
+                    )
+                    assert_clairs_to_resources_readable(
+                        client, runtime_image, user=clair3_user
+                    )
+                except ClairsToImageError as image_error:
+                    logger.error("%s", image_error)
+                    return ""
             logger.info("ClairS-TO runtime image: %s", runtime_image)
 
             # Function to split BED file into manageable chunks.
@@ -4030,14 +4138,14 @@ def run_snp_analysis(
 
                 # Build Clair3 command for this region
                 command = (
-                    f"/opt/bin/run_clairs_to "
-                    f"--tumor_bam_fn {container_bamfile} "
-                    f"--ref_fn {container_reference} "
+                    f"{'/usr/local/bin/robin-clairs-to' if local_clairs_to else '/opt/bin/run_clairs_to'} "
+                    f"--tumor_bam_fn {shlex.quote(str(container_bamfile))} "
+                    f"--ref_fn {shlex.quote(str(container_reference))} "
                     f"--threads {threads} "
                     f"--remove_intermediate_dir "
                     f"--platform ont_r10_guppy_hac_5khz "
-                    f"--output_dir {region_output} "
-                    f"-b {region_spec['bed_container']} "
+                    f"--output_dir {shlex.quote(str(region_output))} "
+                    f"-b {shlex.quote(str(region_spec['bed_container']))} "
                     f"--chunk_size 5000000 "
                     f"--disable_intermediate_phasing "
                 )
@@ -4193,23 +4301,25 @@ def run_snp_analysis(
                     logger.warning(f"Single-pass INDEL output not found: {single_indel}")
                 logger.info("Clair3 pipeline completed successfully in single-pass mode")
 
-            try:
-                if chown_tree_to_host_user(Path(clair_dir)):
-                    logger.info("Clair3 output ownership normalized under %s", clair_dir)
-                else:
+            # Internal callers already run as the invoking UID. Never start a
+            # helper Docker container from the bundled/Singularity runtime.
+            if not local_clairs_to:
+                try:
+                    if chown_tree_to_host_user(Path(clair_dir)):
+                        logger.info("Clair3 output ownership normalized under %s", clair_dir)
+                    else:
+                        logger.warning(
+                            "Clair3 outputs under %s may include root-owned files "
+                            "(Docker ownership fixup unavailable or incomplete). "
+                            "Sample delete/archive may require Docker to clean up.",
+                            clair_dir,
+                        )
+                except Exception as chown_exc:
                     logger.warning(
-                        "Clair3 outputs under %s may include root-owned files "
-                        "(Docker ownership fixup unavailable or incomplete). "
-                        "Sample delete/archive may require Docker to clean up.",
+                        "Could not normalize Clair3 output ownership under %s: %s",
                         clair_dir,
+                        chown_exc,
                     )
-            except Exception as chown_exc:
-                logger.warning(
-                    "Could not normalize Clair3 output ownership under %s: %s",
-                    clair_dir,
-                    chown_exc,
-                )
-
 
         if annotation_only:
             logger.info(
@@ -4252,9 +4362,22 @@ def run_snp_analysis(
                     f"Input VCF file does not exist: {output_snv_vcf}"
                 )
 
-            snpeff_cmd = ["snpEff"]
-            snpeff_cmd.append("-v" if annotation_verbose else "-q")
-            snpeff_cmd.extend(["hg38", output_snv_vcf])
+            from robin.utils.snpeff_manager import (
+                ensure_snpeff_database,
+                snpeff_annotate_command,
+            )
+
+            try:
+                ensure_snpeff_database()
+            except Exception as snpeff_db_exc:
+                logger.warning(
+                    "Could not prepare the snpEff hg38 database outside the image: %s",
+                    snpeff_db_exc,
+                )
+
+            snpeff_cmd = snpeff_annotate_command(
+                output_snv_vcf, verbose=annotation_verbose
+            )
             logger.info(f"Running snpEff command: {' '.join(snpeff_cmd)}")
 
             annotation_env = os.environ.copy()
@@ -4453,9 +4576,9 @@ def run_snp_analysis(
                     f"INDEL input VCF file does not exist: {output_indel_vcf}"
                 )
 
-            snpeff_indel_cmd = ["snpEff"]
-            snpeff_indel_cmd.append("-v" if annotation_verbose else "-q")
-            snpeff_indel_cmd.extend(["hg38", output_indel_vcf])
+            snpeff_indel_cmd = snpeff_annotate_command(
+                output_indel_vcf, verbose=annotation_verbose
+            )
             logger.info(f"Running snpEff INDEL command: {' '.join(snpeff_indel_cmd)}")
 
             with open(snpeff_indel_out, "w") as fout:

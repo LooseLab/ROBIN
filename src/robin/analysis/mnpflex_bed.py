@@ -114,7 +114,9 @@ def locked_parquet_snapshot(parquet_path: Path) -> Iterator[Path]:
                 pass
 
 
-def build_bed_file_from_parquet(sample_dir: Path, sample_id: str) -> Path:
+def build_bed_file_from_parquet(
+    sample_dir: Path, sample_id: str, *, output_dir: Optional[Path] = None
+) -> Path:
     parquet_path = find_parquet_file(sample_dir, sample_id)
     if not parquet_path or not parquet_path.exists():
         raise RuntimeError(
@@ -122,16 +124,20 @@ def build_bed_file_from_parquet(sample_dir: Path, sample_id: str) -> Path:
             f"Expected {sample_id}.parquet from bed conversion "
             "(coverage/fusion/SNP parquet files are ignored)."
         )
-    bed_path = sample_dir / f"{sample_id}.mnpflex.bed"
+    destination = output_dir if output_dir is not None else sample_dir
+    destination.mkdir(parents=True, exist_ok=True)
+    bed_path = destination / f"{sample_id}.mnpflex.bed"
     with locked_parquet_snapshot(parquet_path) as snapshot_path:
         bed_df = reconstruct_full_bedmethyl_for_mnpflex(str(snapshot_path))
     bed_df.to_csv(bed_path, sep="\t", index=False, header=False)
     return bed_path
 
 
-def build_subset_bed_from_parquet(sample_dir: Path, sample_id: str) -> Path:
-    bed_path = build_bed_file_from_parquet(sample_dir, sample_id)
-    subset_path = sample_dir / f"{sample_id}.MNPFlex.subset.bed"
+def build_subset_bed_from_parquet(
+    sample_dir: Path, sample_id: str, *, output_dir: Optional[Path] = None
+) -> Path:
+    bed_path = build_bed_file_from_parquet(sample_dir, sample_id, output_dir=output_dir)
+    subset_path = bed_path.parent / f"{sample_id}.MNPFlex.subset.bed"
     reference_bed = os.path.join(
         os.path.dirname(os.path.abspath(resources.__file__)),
         "mnp_flex_sample_clean.bed",
@@ -147,20 +153,23 @@ def select_input_bed(
     *,
     docker_input: MNPFlexDockerInput = "full",
     for_api: bool = False,
+    output_dir: Optional[Path] = None,
 ) -> Path:
     """Return the BED file to submit for MNP-Flex analysis."""
     if for_api:
-        return build_subset_bed_from_parquet(sample_dir, sample_id)
+        return build_subset_bed_from_parquet(sample_dir, sample_id, output_dir=output_dir)
     if docker_input == "subset":
-        return build_subset_bed_from_parquet(sample_dir, sample_id)
-    return build_bed_file_from_parquet(sample_dir, sample_id)
+        return build_subset_bed_from_parquet(sample_dir, sample_id, output_dir=output_dir)
+    return build_bed_file_from_parquet(sample_dir, sample_id, output_dir=output_dir)
 
 
 def select_input_bed_for_config(
     sample_dir: Path,
     sample_id: str,
     config: MNPFlexConfig,
+    *,
+    output_dir: Optional[Path] = None,
 ) -> Path:
     if config.backend == "api":
-        return select_input_bed(sample_dir, sample_id, for_api=True)
-    return select_input_bed(sample_dir, sample_id, docker_input=config.docker_input)
+        return select_input_bed(sample_dir, sample_id, for_api=True, output_dir=output_dir)
+    return select_input_bed(sample_dir, sample_id, docker_input=config.docker_input, output_dir=output_dir)

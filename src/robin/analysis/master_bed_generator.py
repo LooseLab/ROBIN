@@ -1032,8 +1032,9 @@ def _get_target_bed_path(
     Prefers the stranded panel BED used for adaptive sampling
     (``{panel}_panel_source.bed``, taken from beside the reference FASTA when
     present), so live readfish targets stay a superset of the panel the run was
-    started with. Falls back to the packaged ``{panel}_panel_name_uniq.bed``
-    (unstranded gene bodies, no padding) only when no source BED is available.
+    started with. Falls back to ``{panel}_panel_name_uniq.bed`` from the
+    external panels folder or the package (unstranded gene bodies, no padding)
+    only when no source BED is available.
 
     Args:
         target_panel: Target panel name (rCNS2, AML, custom, etc.)
@@ -1069,6 +1070,12 @@ def _get_target_bed_path(
         )
 
     try:
+        from robin.utils.sequencing_files import resolve_panel_bed_path
+
+        found = resolve_panel_bed_path(target_panel)
+        if found is not None and os.path.exists(found):
+            return str(found)
+
         from robin import resources
         resources_dir = os.path.dirname(resources.__file__)
         

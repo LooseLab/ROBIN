@@ -544,12 +544,14 @@ class VariantDisplayStore:
         *,
         offset: int = 0,
         limit: int = 100,
+        sort_by: Optional[str] = None,
+        descending: bool = False,
     ) -> Tuple[List[Dict[str, Any]], int]:
         offset = max(0, int(offset))
         limit = max(0, int(limit))
         if self.uses_parquet and pl is not None:
-            return self._page_parquet(filters, offset=offset, limit=limit)
-        return self._page_memory(filters, offset=offset, limit=limit)
+            return self._page_parquet(filters, offset=offset, limit=limit, sort_by=sort_by, descending=descending)
+        return self._page_memory(filters, offset=offset, limit=limit, sort_by=sort_by, descending=descending)
 
     def fetch_row(self, row_idx: int) -> Optional[Dict[str, Any]]:
         idx = int(row_idx)
@@ -590,6 +592,8 @@ class VariantDisplayStore:
         *,
         offset: int,
         limit: int,
+        sort_by: Optional[str] = None,
+        descending: bool = False,
     ) -> Tuple[List[Dict[str, Any]], int]:
         lf = pl.scan_parquet(str(self.parquet_path))
         lf = _apply_parquet_filters(lf, filters, list(self._parquet_column_names()))
@@ -607,6 +611,19 @@ class VariantDisplayStore:
             total = int(lf.select(pl.len()).collect().item() or 0)
         if limit <= 0 or total == 0:
             return [], total
+        if sort_by and sort_by in self._parquet_column_names():
+            numeric_count = int(
+                lf.select(
+                    pl.col(sort_by).cast(pl.Float64, strict=False).is_not_null().sum()
+                ).collect().item()
+                or 0
+            )
+            if numeric_count == total:
+                lf = lf.with_columns(
+                    pl.col(sort_by).cast(pl.Float64).alias("__robin_sort_key")
+                ).sort("__robin_sort_key", descending=bool(descending), nulls_last=True)
+            else:
+                lf = lf.sort(sort_by, descending=bool(descending), nulls_last=True)
         frame = lf.slice(offset, limit).collect()
         rows = frame.to_dicts()
         for i, row in enumerate(rows):
@@ -619,6 +636,8 @@ class VariantDisplayStore:
         *,
         offset: int,
         limit: int,
+        sort_by: Optional[str] = None,
+        descending: bool = False,
     ) -> Tuple[List[Dict[str, Any]], int]:
         source = self._rows_all or []
         matched: List[Dict[str, Any]] = []
@@ -631,6 +650,29 @@ class VariantDisplayStore:
         total = len(matched)
         if limit <= 0:
             return [], total
+        if sort_by and any(sort_by in row for row in matched):
+            non_null = [row for row in matched if row.get(sort_by) is not None]
+            nulls = [row for row in matched if row.get(sort_by) is None]
+            numeric_values = []
+            try:
+                numeric_values = [float(row.get(sort_by)) for row in non_null]
+            except (TypeError, ValueError):
+                numeric_values = []
+            try:
+                if numeric_values and len(numeric_values) == len(non_null):
+                    non_null = [
+                        row
+                        for _, row in sorted(
+                            zip(numeric_values, non_null),
+                            key=lambda item: item[0],
+                            reverse=bool(descending),
+                        )
+                    ]
+                else:
+                    non_null.sort(key=lambda row: row.get(sort_by), reverse=bool(descending))
+            except TypeError:
+                non_null.sort(key=lambda row: str(row.get(sort_by)), reverse=bool(descending))
+            matched = non_null + nulls
         return matched[offset : offset + limit], total
 
     @classmethod

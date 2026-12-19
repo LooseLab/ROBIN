@@ -8,10 +8,12 @@ import logging
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from robin.analysis.mnpflex_config import MNPFlexConfig
+from robin.analysis.mnpflex_results import write_json_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -435,8 +437,6 @@ def adapt_docker_outputs(
     )
     prefix = summary.get("docker_file_prefix", "")
     summary_path = output_dir / "bundle_summary.json"
-    with summary_path.open("w", encoding="utf-8") as fh:
-        json.dump(summary, fh, indent=2)
 
     for src_suffix, dest_name in _PNG_MAPPINGS:
         src = docker_dir / f"{prefix}{src_suffix}"
@@ -451,6 +451,7 @@ def adapt_docker_outputs(
         if src.exists():
             shutil.copy2(src, output_dir / extra_name)
 
+    write_json_atomic(summary_path, summary)
     return summary_path
 
 
@@ -466,11 +467,33 @@ def run_docker_mnpflex(
     if not bed_path.exists():
         raise FileNotFoundError(f"MNP-Flex input BED not found: {bed_path}")
 
-    docker_workspace = output_dir / "docker_workspace"
-    docker_workspace.mkdir(parents=True, exist_ok=True)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    # Each refresh must discover only its own outputs, never a previous run's.
+    with tempfile.TemporaryDirectory(prefix="mnpflex-docker-", dir=output_dir) as tmp:
+        return _run_docker_mnpflex_in_workspace(
+            config=config, bed_path=bed_path, sample_id=sample_id,
+            output_dir=output_dir, docker_workspace=Path(tmp),
+        )
+
+
+def mnpflex_prepare_script() -> Path:
+    """Shell wrapper that labels MGMT promoter CpGs before classification."""
+    script = Path(__file__).resolve().with_name("mnpflex_prepare_input.sh")
+    if not script.is_file():
+        raise FileNotFoundError(
+            f"MNP-Flex input preparer not found: {script}"
+        )
+    return script
+
+
+def _run_docker_mnpflex_in_workspace(
+    *, config: MNPFlexConfig, bed_path: Path, sample_id: str,
+    output_dir: Path, docker_workspace: Path,
+) -> Path:
     input_mount = bed_path.parent.resolve()
     output_mount = docker_workspace.resolve()
     container_input = f"/input/{bed_path.name}"
+    prepare_script = mnpflex_prepare_script()
 
     cmd = [
         config.docker_binary,
@@ -480,8 +503,13 @@ def run_docker_mnpflex(
         f"{input_mount}:/input:ro",
         "-v",
         f"{output_mount}:/output",
+        "-v",
+        f"{prepare_script}:/robin/mnpflex-prepare-input.sh:ro",
         *config.docker_extra_args,
+        "--entrypoint",
+        "bash",
         config.docker_image or "",
+        "/robin/mnpflex-prepare-input.sh",
         "--input",
         container_input,
         "--sample",

@@ -733,6 +733,16 @@ def load_gene_bed_for_sample(sample_dir: Path) -> pd.DataFrame:
 
         for name in (bed_filename, "unique_genes.bed"):
             try:
+                from robin.utils.external_resources import resolve_panel_file
+
+                external = resolve_panel_file(name)
+                if external is not None:
+                    return pd.read_csv(
+                        external,
+                        sep="\t",
+                        header=None,
+                        names=["chrom", "start_pos", "end_pos", "gene"],
+                    )
                 res_path = importlib_resources.files("robin.resources") / name
                 if res_path.exists():
                     return pd.read_csv(

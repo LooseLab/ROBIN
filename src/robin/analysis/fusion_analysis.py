@@ -836,29 +836,13 @@ def fusion_handler(job, work_dir=None, target_panel=None):
 
 
 def _get_available_panels() -> List[str]:
-    """Get list of available panels from resources directory."""
-    panels = ["rCNS2", "AML"]  # Built-in panels
-    
+    """Built-in panels plus custom panels outside the package and packaged BEDs."""
     try:
-        from pathlib import Path
-        # Look for the resources directory relative to this file
-        current_file = Path(__file__)
-        resources_dir = current_file.parent.parent.parent / "robin" / "resources"
-        
-        if resources_dir.exists():
-            # Look for custom panels (files ending with _panel_name_uniq.bed)
-            for bed_file in resources_dir.glob("*_panel_name_uniq.bed"):
-                panel_name = bed_file.stem.replace("_panel_name_uniq", "")
-                if panel_name not in panels:
-                    panels.append(panel_name)
-            
-            panels.sort()
-        
+        from robin.utils.external_resources import list_installed_panel_names
+
+        return list_installed_panel_names()
     except Exception:
-        # Fallback to built-in panels only
-        pass
-    
-    return panels
+        return ["AML", "rCNS2"]
 
 
 if __name__ == "__main__":

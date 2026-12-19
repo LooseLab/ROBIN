@@ -62,6 +62,13 @@ except Exception:
     pass
 
 try:
+    from .sturgeon_v2_analysis import sturgeon_v2_handler  # noqa: F401
+
+    __all__.append("sturgeon_v2_handler")
+except Exception:
+    pass
+
+try:
     from .random_forest_analysis import random_forest_handler  # noqa: F401
 
     __all__.append("random_forest_handler")
@@ -114,5 +121,11 @@ try:
             "try_load_figure_pickle",
         ]
     )
+except Exception:
+    pass
+
+try:
+    from .mnpflex_analysis import mnpflex_handler  # noqa: F401
+    __all__.append("mnpflex_handler")
 except Exception:
     pass
